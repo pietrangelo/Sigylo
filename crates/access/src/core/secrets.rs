@@ -49,16 +49,19 @@ macro_rules! secret_array {
 secret_array!(
     /// OPAQUE's export key: known to the client only, the same at every
     /// login, and the root of every key the account keeps on the device.
-    ExportKey, 64
+    ExportKey,
+    64
 );
 secret_array!(
     /// Seals and opens the account's keyring. Derived from the export key on
     /// the device; the relay never sees it.
-    KeyringKey, 32
+    KeyringKey,
+    32
 );
 secret_array!(
     /// Bearer capability for one session. The relay stores only its digest.
-    SessionToken, 32
+    SessionToken,
+    32
 );
 secret_array!(
     /// Proof that a device logged in to the account before, issued by the
@@ -66,11 +69,13 @@ secret_array!(
     /// lets the device's logins spend an allowance of their own, so a flood
     /// of guesses for the name cannot lock its owner out. Bound to the
     /// account's record and dated by the relay.
-    DevicePass, 56
+    DevicePass,
+    56
 );
 secret_array!(
     /// Names a login between its two round trips. Single use, one minute.
-    LoginHandle, 16
+    LoginHandle,
+    16
 );
 
 /// The password, on the device only. OPAQUE never sends it anywhere.
