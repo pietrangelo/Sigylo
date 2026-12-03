@@ -11,6 +11,10 @@ rust-version.workspace = true
 access.workspace = true
 custody.workspace = true
 
+[dev-dependencies]
+# Reads the Quint model's ITF traces (tests/mbt_custody_r2_gc.rs) only.
+serde_json = "1"
+
 [lints]
 workspace = true
 

@@ -93,7 +93,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 -I scripts/check-npm.py --lock worker/package-lock.json --lock web/package-lock.json \
-            .github/workflows/*.y*ml scripts/* .oss-scanner/Dockerfile
+            --lock specs/package-lock.json .github/workflows/*.y*ml scripts/* specs/*.sh .oss-scanner/Dockerfile
           dir="$(mktemp -d)"
           printf '{"lockfileVersion": 3, "packages": {"": {}, "node_modules/a": {"version": "1.0.0", "resolved": "https://registry.npmjs.org/a/-/a-1.0.0.tgz"}}}' > "$dir/no-integrity.json"
           printf '{"lockfileVersion": 3, "packages": {"": {}, "node_modules/a": {"version": "1.0.0", "resolved": "https://evil.example/a.tgz", "integrity": "sha512-AAAA"}}}' > "$dir/elsewhere.json"
@@ -192,6 +192,24 @@ jobs:
         working-directory: web
       - run: npm test
         working-directory: web
+
+  specs:
+    name: Formal models (Quint)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+      - run: npm ci --ignore-scripts
+        working-directory: specs
+      # Types, every property under each simulation profile, the scenarios
+      # reached, the known limit B2 and every mutant caught. Apalache
+      # (./check.sh --verify) needs minutes and a JVM: run it by hand.
+      - run: ./check.sh
+        working-directory: specs
+        env:
+          SAMPLES: 300
 
   e2e:
     name: End-to-end (Worker + vault + Chromium)
