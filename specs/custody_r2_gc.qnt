@@ -730,9 +730,14 @@ module custody_r2_gc {
     nondet outcome = reads.oneOf()
     getPayload(r, outcome),
     nondet r = READERS.oneOf() commitOpen(r),
-    nondet r = READERS.oneOf()
-    nondet i = CHUNK_IDX.oneOf()
-    openChunk(r, i),
+    // The static guard is for Apalache: without it, a plain secret
+    // (no chunk index to pick) deadlocks the bounded checker.
+    all {
+      CHUNKS > 0,
+      nondet r = READERS.oneOf()
+      nondet i = CHUNK_IDX.oneOf()
+      openChunk(r, i),
+    },
     nondet r = READERS.oneOf()
     nondet outcome = reads.oneOf()
     getChunk(r, outcome),

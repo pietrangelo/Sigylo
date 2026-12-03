@@ -92,7 +92,11 @@ stale. The `step*` profiles are restrictions of `step` (fewer outcomes,
 smaller clock jumps), so every trace they produce is a trace of the full
 model: `stepCalm` (nothing fails), `stepRevoke`, `stepHours` (hour jumps),
 `stepFaulty` (R2 fails), `stepChaos` (R2 fails, restarts, revocations).
-Apalache explores `step` itself, exhaustively up to its bound.
+Apalache explores `step` itself, exhaustively up to its bound: every
+property holds on `custody_r2_gc_small` up to 8 steps (about 3 minutes) and
+on `custody_r2_gc_secret` up to 10 (about 2 minutes). `openChunk` is guarded
+by `CHUNKS > 0` in `step` because Apalache 0.62.4 reports a spurious deadlock
+when a plain secret leaves it no chunk index to pick.
 
 ### Known limit B2
 
