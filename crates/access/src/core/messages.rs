@@ -36,28 +36,34 @@ macro_rules! message {
 
 message!(
     /// Registration, client → relay: the blinded password.
-    RegistrationRequest, 32
+    RegistrationRequest,
+    32
 );
 message!(
     /// Registration, relay → client: the OPRF evaluation and the relay's public key.
-    RegistrationResponse, 64
+    RegistrationResponse,
+    64
 );
 message!(
     /// Registration, client → relay: what the relay keeps for the account
     /// (client public key, masking key, envelope). Useless without the password.
-    RegistrationRecord, 192
+    RegistrationRecord,
+    192
 );
 message!(
     /// Login, client → relay (KE1): blinded password and ephemeral key share.
-    CredentialRequest, 96
+    CredentialRequest,
+    96
 );
 message!(
     /// Login, relay → client (KE2): OPRF evaluation, masked envelope, key share and MAC.
-    CredentialResponse, 320
+    CredentialResponse,
+    320
 );
 message!(
     /// Login, client → relay (KE3): the client's MAC. Proves the password.
-    CredentialFinalization, 64
+    CredentialFinalization,
+    64
 );
 
 #[cfg(test)]
