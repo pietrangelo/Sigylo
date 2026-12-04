@@ -49,12 +49,15 @@ export function startUpload(id: Uint8Array, chunks: readonly Uint8Array[], lifet
  * only while an incomplete file still lives: after that it may as well mean
  * the file expired. A 404 for a chunk that surely never arrived means the
  * deposit is gone (expired or revoked): `NotFound`, and no retry can help.
+ * The clock is read when each 404 comes back, not once for the loop: the
+ * chunks before it may take longer to go up than the file has left
+ * (specs/pq_request_handshake.qnt, finding F1).
  */
-export async function resumeUpload(relay: Relay, upload: Upload, now = Date.now()): Promise<Result<true>> {
+export async function resumeUpload(relay: Relay, upload: Upload, now: () => number = Date.now): Promise<Result<true>> {
   for (const [index, chunk] of upload.chunks.entries()) {
     if (upload.state[index] === 'stored') continue;
     const result = await relay.putChunk(upload.id, index, chunk);
-    const alreadyIn = !result.ok && result.error === 'NotFound' && upload.state[index] === 'unsure' && now < upload.incompleteUntil;
+    const alreadyIn = !result.ok && result.error === 'NotFound' && upload.state[index] === 'unsure' && now() < upload.incompleteUntil;
     if (result.ok || alreadyIn) {
       upload.state[index] = 'stored';
       continue;

@@ -83,7 +83,7 @@ function flakyRelay(faults: Record<number, Fault[]> = {}) {
   const stored = new Map<number, Uint8Array>();
   const sent: number[] = [];
   const deposit = { gone: false };
-  const relay = new Relay(async (url, init) => {
+  const handle = async (url: string, init: RequestInit) => {
     const index = Number(/\/chunks\/(\d)$/.exec(url)![1]);
     sent.push(index);
     const fault = faults[index]?.shift();
@@ -93,8 +93,8 @@ function flakyRelay(faults: Record<number, Fault[]> = {}) {
     stored.set(index, (init.body as Uint8Array).slice());
     if (fault === 'lost-reply') throw new TypeError('Failed to fetch');
     return new Response('{}', { status: 201 });
-  });
-  return { relay, stored, sent, deposit };
+  };
+  return { relay: new Relay(handle), handle, stored, sent, deposit };
 }
 
 describe('resumable upload', () => {
@@ -180,9 +180,9 @@ describe('resumable upload', () => {
       const start = 1_000_000;
       const { relay, deposit } = flakyRelay({ 1: ['drop'] });
       const upload = startUpload(id, three(), DAY, start);
-      expect(await resumeUpload(relay, upload, start)).toEqual({ ok: false, error: 'Network' });
+      expect(await resumeUpload(relay, upload, () => start)).toEqual({ ok: false, error: 'Network' });
       deposit.gone = true;
-      expect(await resumeUpload(relay, upload, start + 10 * 60 * 1000)).toEqual({ ok: false, error: 'NotFound' });
+      expect(await resumeUpload(relay, upload, () => start + 10 * 60 * 1000)).toEqual({ ok: false, error: 'NotFound' });
       expect(upload.state).toEqual(['stored', 'unsure', 'missing']);
     });
 
@@ -190,9 +190,9 @@ describe('resumable upload', () => {
       const start = 1_000_000;
       const { relay, deposit } = flakyRelay({ 0: ['drop'] });
       const upload = startUpload(id, three(), 300, start);
-      await resumeUpload(relay, upload, start);
+      await resumeUpload(relay, upload, () => start);
       deposit.gone = true;
-      expect(await resumeUpload(relay, upload, start + 290 * 1000)).toEqual({ ok: false, error: 'NotFound' });
+      expect(await resumeUpload(relay, upload, () => start + 290 * 1000)).toEqual({ ok: false, error: 'NotFound' });
       expect(upload.state[0]).toBe('unsure');
     });
 
@@ -200,8 +200,26 @@ describe('resumable upload', () => {
       const start = 1_000_000;
       const { relay } = flakyRelay({ 1: ['lost-reply'] });
       const upload = startUpload(id, three(), DAY, start);
-      await resumeUpload(relay, upload, start);
-      expect(await resumeUpload(relay, upload, start + 9 * 60 * 1000)).toEqual({ ok: true, value: true });
+      await resumeUpload(relay, upload, () => start);
+      expect(await resumeUpload(relay, upload, () => start + 9 * 60 * 1000)).toEqual({ ok: true, value: true });
+    });
+
+    it('a 404 that comes back after the window closed does not finish the upload, even in a loop started inside it', async () => {
+      // Found by specs/pq_request_handshake.qnt (F1): the send outlasted the
+      // window, the file expired, and the last chunk's 404 must not read as
+      // "already in", or the sender is told the answer went through.
+      const start = 1_000_000;
+      const { handle, deposit } = flakyRelay({ 1: ['drop'] });
+      const upload = startUpload(id, [chunk(1), chunk(2)], DAY, start);
+      expect(await resumeUpload(new Relay(handle), upload, () => start)).toEqual({ ok: false, error: 'Network' });
+      let clock = start + 9 * 60 * 1000;
+      const slow = new Relay(async (url, init) => {
+        clock += 60 * 1000;
+        deposit.gone = true;
+        return handle(url, init);
+      });
+      expect(await resumeUpload(slow, upload, () => clock)).toEqual({ ok: false, error: 'NotFound' });
+      expect(upload.state).toEqual(['stored', 'unsure']);
     });
 
     it('the upload keeps its own copy of the list, not the caller\'s', async () => {

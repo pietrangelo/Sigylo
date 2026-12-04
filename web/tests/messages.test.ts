@@ -5,7 +5,7 @@ import type { RelayError } from '../src/lib/relay';
 
 describe('messages', () => {
   it('a send that broke off may have arrived; a refusal surely did not', () => {
-    for (const error of ['Network', 'Unexpected'] as RelayError[]) expect(mayHaveArrived(error), error).toBe(true);
+    for (const error of ['Network', 'Unexpected', 'VaultUnavailable'] as RelayError[]) expect(mayHaveArrived(error), error).toBe(true);
     for (const error of ['NotFound', 'RateLimited', 'PayloadTooLarge', 'StorageFull', 'NotAuthentic'] as RelayError[]) {
       expect(mayHaveArrived(error), error).toBe(false);
     }
