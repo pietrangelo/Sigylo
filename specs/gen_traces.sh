@@ -1,33 +1,49 @@
 #!/usr/bin/env bash
-# Regenerates the ITF traces that crates/vault/tests/mbt_custody_r2_gc.rs
-# replays against the real vault. Each witness trace ends in a scenario
-# worth replaying (a burned file, a claim that expires, a revocation while
-# claimed, a convergence after faults); the seeded runs are random walks.
+# Regenerates the ITF traces that crates/vault/tests/mbt_*.rs replay against
+# the real vault, one folder per model. Each witness trace ends in a
+# scenario worth replaying (a burned file, a claim that expires, a race for
+# a request, a convergence after faults); the seeded runs are random walks.
 set -euo pipefail
 cd "$(dirname "$0")"
 QUINT=${QUINT:-./node_modules/.bin/quint}   # npm ci --ignore-scripts first
 BACKEND=${QUINT_BACKEND:-typescript}
-rm -f traces/*.itf.json
+rm -f traces/*/*.itf.json
 
-witness() { # instance step invariant name
-  $QUINT run --backend="$BACKEND" --mbt --main="$1" --step="$2" --invariant="$3" --max-samples=5000 \
-    --max-steps=100 --seed=7 --out-itf="traces/$4.itf.json" custody_r2_gc.qnt >/dev/null || true
-  test -s "traces/$4.itf.json" || { echo "no trace for $4" >&2; exit 1; }
+witness() { # spec instance step invariant name
+  local out="traces/${1%.qnt}/$5.itf.json"
+  $QUINT run --backend="$BACKEND" --mbt --main="$2" --step="$3" --invariant="$4" --max-samples=5000 \
+    --max-steps=100 --seed=7 --out-itf="$out" "$1" >/dev/null || true
+  test -s "$out" || { echo "no trace for $5" >&2; exit 1; }
 }
-witness custody_r2_gc_main stepCalm W_burnedFile burned_file
-witness custody_r2_gc_main stepHours W_claimedThenExpired claim_expired
-witness custody_r2_gc_main stepRevoke W_revokedWhileClaimed revoked_while_claimed
-witness custody_r2_gc_main stepRevoke W_chunkReadDuringRevoke chunk_read_during_revoke
-witness custody_r2_gc_main stepCalm W_readersRace readers_race
-witness custody_r2_gc_main stepFaulty W_partialDelete partial_delete
-witness custody_r2_gc_main stepFaulty W_cronDuringUpload cron_during_upload
-witness custody_r2_gc_main stepChaos W_converged converged
-witness custody_r2_gc_main stepCalm W_staleChunkRefused stale_chunk_refused
-witness custody_r2_gc_secret stepCalm W_burned burned_secret
 
-for seed in 1 2 3 4; do
-  $QUINT run --backend="$BACKEND" --mbt --main=custody_r2_gc_main --step=stepChaos --invariant=all_properties \
-    --max-samples=1 --max-steps=100 --seed="$seed" --out-itf="traces/random_$seed.itf.json" \
-    custody_r2_gc.qnt >/dev/null
-done
-ls -l traces
+random() { # spec instance step seed
+  $QUINT run --backend="$BACKEND" --mbt --main="$2" --step="$3" --invariant=all_properties \
+    --max-samples=1 --max-steps=100 --seed="$4" --out-itf="traces/${1%.qnt}/random_$4.itf.json" "$1" >/dev/null
+}
+
+C=custody_r2_gc.qnt
+witness $C custody_r2_gc_main stepCalm W_burnedFile burned_file
+witness $C custody_r2_gc_main stepHours W_claimedThenExpired claim_expired
+witness $C custody_r2_gc_main stepRevoke W_revokedWhileClaimed revoked_while_claimed
+witness $C custody_r2_gc_main stepRevoke W_chunkReadDuringRevoke chunk_read_during_revoke
+witness $C custody_r2_gc_main stepCalm W_readersRace readers_race
+witness $C custody_r2_gc_main stepFaulty W_partialDelete partial_delete
+witness $C custody_r2_gc_main stepFaulty W_cronDuringUpload cron_during_upload
+witness $C custody_r2_gc_main stepChaos W_converged converged
+witness $C custody_r2_gc_main stepCalm W_staleChunkRefused stale_chunk_refused
+witness $C custody_r2_gc_secret stepCalm W_burned burned_secret
+for seed in 1 2 3 4; do random $C custody_r2_gc_main stepChaos "$seed"; done
+
+R=pq_request_handshake.qnt
+witness $R pq_request_handshake_main stepCalm W_answered answered_file
+witness $R pq_request_handshake_secret stepCalm W_recipientReads recipient_reads_secret
+witness $R pq_request_handshake_main stepCalm W_raceLost race_lost
+witness $R pq_request_handshake_main stepCalm W_answerRefused answer_refused
+witness $R pq_request_handshake_main stepSlow W_lateRefused late_refused
+witness $R pq_request_handshake_secret stepLossy W_maybeSent maybe_sent
+witness $R pq_request_handshake_main stepMinutes W_abandonedCleaned abandoned_cleaned
+witness $R pq_request_handshake_main stepLossy W_trusted404 trusted_404
+witness $R pq_request_handshake_main stepCalm K_squatting squatting
+witness $R pq_request_handshake_main stepMinutes W_converged converged
+for seed in 1 2 3 4; do random $R pq_request_handshake_main stepChaos "$seed"; done
+ls -l traces/*

@@ -1,6 +1,7 @@
-//! The Quint model `specs/custody_r2_gc.qnt` uses the real constants, in
-//! minutes. Its proofs hold only while they match: this fails as soon as a
-//! constant changes on one side and not the other.
+//! The Quint models use the real constants: `specs/custody_r2_gc.qnt` in
+//! minutes, `specs/pq_request_handshake.qnt` in seconds. Their proofs hold
+//! only while they match: this fails as soon as a constant changes on one
+//! side and not the other.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -13,9 +14,9 @@ fn repo_file(path: &str) -> String {
     std::fs::read_to_string(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display()))
 }
 
-/// Every `pure val NAME = <integer>` of the model.
-fn model_constants() -> HashMap<String, i64> {
-    repo_file("specs/custody_r2_gc.qnt")
+/// Every `pure val NAME = <integer>` of a model.
+fn model_constants(spec: &str) -> HashMap<String, i64> {
+    repo_file(spec)
         .lines()
         .filter_map(|line| {
             let rest = line.trim().strip_prefix("pure val ")?;
@@ -32,7 +33,7 @@ fn minutes(seconds: u32) -> i64 {
 
 #[test]
 fn the_model_uses_the_real_constants() {
-    let model = model_constants();
+    let model = model_constants("specs/custody_r2_gc.qnt");
     let expected = [
         ("GRACE", minutes(GARBAGE_GRACE_SECONDS)),
         ("RESERVATION", minutes(RESERVATION_SECONDS)),
@@ -57,13 +58,39 @@ fn the_model_lifetimes_are_the_real_bounds() {
 
 #[test]
 fn the_model_cron_and_lifecycle_are_the_deployed_ones() {
-    let model = model_constants();
+    let model = model_constants("specs/custody_r2_gc.qnt");
     let wrangler = repo_file("worker/wrangler.toml");
     assert!(wrangler.contains(r#"crons = ["*/15 * * * *"]"#), "cron changed in wrangler.toml");
     assert_eq!(model.get("CRON"), Some(&15));
     let deploy = repo_file(".github/workflows/deploy.yml");
     assert!(deploy.contains("--expire-days 8"), "lifecycle rule changed in deploy.yml");
     assert_eq!(model.get("LIFECYCLE"), Some(&(8 * 24 * 60)));
+}
+
+#[test]
+fn the_request_model_uses_the_real_constants_in_seconds() {
+    let model = model_constants("specs/pq_request_handshake.qnt");
+    let expected = [
+        ("GRACE", i64::from(GARBAGE_GRACE_SECONDS)),
+        ("RESERVATION", i64::from(RESERVATION_SECONDS)),
+        ("FRESH", i64::from(RESERVATION_FRESH_SECONDS)),
+        ("INCOMPLETE", i64::from(INCOMPLETE_FILE_SECONDS)),
+        ("CLAIM_WINDOW", i64::from(CLAIM_WINDOW_SECONDS)),
+        ("CRON", 15 * 60),
+    ];
+    for (name, value) in expected {
+        assert_eq!(model.get(name), Some(&value), "{name} in specs/pq_request_handshake.qnt");
+    }
+    let line = repo_file("specs/pq_request_handshake.qnt");
+    let line = line.lines().find(|l| l.trim().starts_with("pure val LIFETIMES")).expect("LIFETIMES");
+    for lifetime in [Lifetime::MIN, Lifetime::ONE_HOUR, Lifetime::MAX] {
+        assert!(line.contains(&lifetime.seconds().to_string()), "LIFETIMES lacks {}: {line}", lifetime.seconds());
+    }
+    // The web client's margin on the incomplete-file window.
+    let files = repo_file("web/src/lib/files.ts");
+    let margin = model.get("RECEIPT_MARGIN").expect("RECEIPT_MARGIN");
+    assert!(files.contains(&format!("const RECEIPT_MARGIN_SECONDS = {margin};")), "margin changed in files.ts");
+    assert!(files.contains(&format!("const INCOMPLETE_FILE_SECONDS = {} * 60;", INCOMPLETE_FILE_SECONDS / 60)));
 }
 
 /// The orderings the model's proofs rest on, on the real values: a chunk is

@@ -11,421 +11,43 @@
 //! and must equal the model's. A trace that does not replay means the model
 //! and the code disagree on what an interleaving does.
 
+mod mbt;
+
 use core::cell::{Cell, RefCell};
-use core::future::Future;
 use core::pin::Pin;
 use core::task::{Context, Poll, Waker};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::path::Path;
 
 use custody::{
-    ChunkCount, ChunkIndex, ChunkStore, ClaimDigest, ClaimToken, Custodian, CustodyError, DropId, IdSource, Lifetime,
-    MAX_CHUNK_LEN, MIN_CHUNK_LEN, MIN_PAYLOAD_LEN, ObjectName, Released, Retention, RevocationDigest, RevocationToken,
-    SealedChunk, SealedPayload, TokenDigest, UnixTime,
+    ChunkCount, ChunkIndex, ClaimToken, Custodian, CustodyError, DropId, Lifetime, MAX_CHUNK_LEN, MIN_CHUNK_LEN,
+    MIN_PAYLOAD_LEN, ObjectName, Released, Retention, RevocationToken, SealedChunk, SealedPayload, TokenDigest,
+    UnixTime,
 };
+use mbt::*;
 use serde_json::Value;
 use vault::core::keys;
-use vault::{Clock, DepositRecord, GarbageEntry, KeyValue, LedgerVault, Link, PayloadStore, RemoteVault, serve};
+use vault::{DepositRecord, GarbageEntry, KeyValue, RemoteVault};
 
 /// The model's minute 0.
 const BASE: i64 = 1_800_000_000;
 
-// -------------------------------------------------------------------------
-// The ports, in memory
-// -------------------------------------------------------------------------
-
-/// A Durable Object's storage: an ordered map whose steps roll back on error.
-#[derive(Debug, Default)]
-struct MemKv {
-    map: RefCell<BTreeMap<String, Vec<u8>>>,
-}
-
-impl KeyValue for MemKv {
-    fn get(&self, key: &str) -> Result<Option<Vec<u8>>, CustodyError> {
-        Ok(self.map.borrow().get(key).cloned())
-    }
-
-    fn put(&self, key: &str, value: &[u8]) -> Result<(), CustodyError> {
-        self.map.borrow_mut().insert(key.to_string(), value.to_vec());
-        Ok(())
-    }
-
-    fn delete(&self, key: &str) -> Result<(), CustodyError> {
-        self.map.borrow_mut().remove(key);
-        Ok(())
-    }
-
-    fn range(&self, start: &str, end: &str, limit: usize) -> Result<Vec<(String, Vec<u8>)>, CustodyError> {
-        let map = self.map.borrow();
-        Ok(map.range(start.to_string()..end.to_string()).take(limit).map(|(k, v)| (k.clone(), v.clone())).collect())
-    }
-
-    fn atomically<T>(&self, step: impl FnOnce() -> Result<T, CustodyError>) -> Result<T, CustodyError> {
-        let saved = self.map.borrow().clone();
-        let out = step();
-        if out.is_err() {
-            *self.map.borrow_mut() = saved;
-        }
-        out
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum OpKind {
-    Put(ObjectName),
-    Get(ObjectName),
-    Delete(HashSet<ObjectName>),
-}
-
-type OpResult = Result<Option<Vec<u8>>, CustodyError>;
-
-#[derive(Debug)]
-struct Op {
-    /// The harness key of the future that issued it.
-    actor: String,
-    kind: OpKind,
-    bytes: Option<Vec<u8>>,
-    result: Option<OpResult>,
-    taken: bool,
-}
-
-/// R2 under the harness's control: every call waits until the harness
-/// applies it with an outcome, as the model's R2 actions do.
-#[derive(Debug, Default)]
-struct Bucket {
-    objects: RefCell<HashMap<ObjectName, Vec<u8>>>,
-    ops: RefCell<Vec<Op>>,
-    /// The actor whose future is being polled.
-    actor: RefCell<String>,
-}
-
-struct Call<'b> {
-    bucket: &'b Bucket,
-    kind: OpKind,
-    bytes: Option<Vec<u8>>,
-    slot: Option<usize>,
-}
-
-impl Future for Call<'_> {
-    type Output = OpResult;
-
-    fn poll(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<OpResult> {
-        let slot = match self.slot {
-            Some(slot) => slot,
-            None => {
-                let mut ops = self.bucket.ops.borrow_mut();
-                ops.push(Op {
-                    actor: self.bucket.actor.borrow().clone(),
-                    kind: self.kind.clone(),
-                    bytes: self.bytes.take(),
-                    result: None,
-                    taken: false,
-                });
-                let slot = ops.len() - 1;
-                drop(ops);
-                self.slot = Some(slot);
-                slot
-            }
-        };
-        let mut ops = self.bucket.ops.borrow_mut();
-        match ops[slot].result.take() {
-            Some(result) => {
-                ops[slot].taken = true;
-                Poll::Ready(result)
-            }
-            None => Poll::Pending,
-        }
-    }
-}
-
-impl Bucket {
-    fn call(&self, kind: OpKind, bytes: Option<Vec<u8>>) -> Call<'_> {
-        Call { bucket: self, kind, bytes, slot: None }
-    }
-
-    /// The parked call matching `want`, issued by `actor` unless any.
-    fn parked(&self, actor: Option<&str>, want: impl Fn(&OpKind) -> bool) -> usize {
-        let ops = self.ops.borrow();
-        let found: Vec<usize> = (0..ops.len())
-            .filter(|&i| {
-                let op = &ops[i];
-                op.result.is_none() && !op.taken && want(&op.kind) && actor.is_none_or(|a| op.actor == a)
-            })
-            .collect();
-        assert_eq!(found.len(), 1, "expected one parked R2 call for {actor:?}, found {}", found.len());
-        found[0]
-    }
-
-    fn parked_delete(&self, actor: &str) -> HashSet<ObjectName> {
-        let at = self.parked(Some(actor), |k| matches!(k, OpKind::Delete(_)));
-        match &self.ops.borrow()[at].kind {
-            OpKind::Delete(names) => names.clone(),
-            _ => unreachable!(),
-        }
-    }
-
-    fn apply_put(&self, name: ObjectName, outcome: &str) {
-        let at = self.parked(None, |k| *k == OpKind::Put(name));
-        let mut ops = self.ops.borrow_mut();
-        let bytes = ops[at].bytes.clone().expect("a PUT carries bytes");
-        if outcome != "lost" {
-            self.objects.borrow_mut().insert(name, bytes);
-        }
-        ops[at].result = Some(if outcome == "ok" { Ok(None) } else { Err(CustodyError::VaultUnavailable) });
-    }
-
-    fn apply_get(&self, actor: &str, outcome: &str) {
-        let at = self.parked(Some(actor), |k| matches!(k, OpKind::Get(_)));
-        let mut ops = self.ops.borrow_mut();
-        let OpKind::Get(name) = ops[at].kind.clone() else { unreachable!() };
-        ops[at].result = Some(if outcome == "ok" {
-            Ok(self.objects.borrow().get(&name).cloned())
-        } else {
-            Err(CustodyError::VaultUnavailable)
-        });
-    }
-
-    fn apply_delete(&self, actor: &str, outcome: &str, partial: &HashSet<ObjectName>) {
-        let at = self.parked(Some(actor), |k| matches!(k, OpKind::Delete(_)));
-        let mut ops = self.ops.borrow_mut();
-        let OpKind::Delete(names) = ops[at].kind.clone() else { unreachable!() };
-        let gone: HashSet<ObjectName> = match outcome {
-            "ok" => names,
-            "partial" => partial.clone(),
-            _ => HashSet::new(),
-        };
-        for name in &gone {
-            self.objects.borrow_mut().remove(name);
-        }
-        ops[at].result = Some(if outcome == "ok" { Ok(None) } else { Err(CustodyError::VaultUnavailable) });
-    }
-
-    fn rename(&self, from: &str, to: &str) {
-        for op in self.ops.borrow_mut().iter_mut().filter(|op| op.actor == from) {
-            op.actor = to.to_string();
-        }
-    }
-
-    /// Calls whose future was dropped: a GET or DELETE never takes effect
-    /// in the model (a PUT already sent still lands).
-    fn forget_calls_of(&self, actor: &str) {
-        for op in self.ops.borrow_mut().iter_mut().filter(|op| op.actor == actor && op.result.is_none()) {
-            if !matches!(op.kind, OpKind::Put(_)) {
-                op.taken = true;
-            }
-        }
-    }
-
-    fn puts_in_flight(&self) -> HashSet<ObjectName> {
-        let ops = self.ops.borrow();
-        ops.iter()
-            .filter(|op| op.result.is_none() && !op.taken)
-            .filter_map(|op| match op.kind {
-                OpKind::Put(name) => Some(name),
-                _ => None,
-            })
-            .collect()
-    }
-}
-
-impl PayloadStore for Bucket {
-    async fn put(&self, object: &ObjectName, payload: &SealedPayload) -> Result<(), CustodyError> {
-        self.call(OpKind::Put(*object), Some(payload.as_bytes().to_vec())).await.map(|_| ())
-    }
-
-    async fn get(&self, object: &ObjectName) -> Result<Option<SealedPayload>, CustodyError> {
-        self.call(OpKind::Get(*object), None).await?.map(SealedPayload::new).transpose()
-    }
-
-    async fn delete(&self, objects: &[ObjectName]) -> Result<(), CustodyError> {
-        self.call(OpKind::Delete(objects.iter().copied().collect()), None).await.map(|_| ())
-    }
-}
-
-impl ChunkStore for &Bucket {
-    async fn put(&self, object: &ObjectName, chunk: &SealedChunk) -> Result<(), CustodyError> {
-        self.call(OpKind::Put(*object), Some(chunk.as_bytes().to_vec())).await.map(|_| ())
-    }
-
-    async fn get(&self, object: &ObjectName) -> Result<Option<SealedChunk>, CustodyError> {
-        self.call(OpKind::Get(*object), None).await?.map(SealedChunk::new).transpose()
-    }
-
-    async fn delete(&self, objects: &[ObjectName]) -> Result<(), CustodyError> {
-        self.call(OpKind::Delete(objects.iter().copied().collect()), None).await.map(|_| ())
-    }
-}
-
-#[derive(Debug)]
-struct ManualClock(Cell<i64>);
-
-impl Clock for &ManualClock {
-    fn now(&self) -> UnixTime {
-        UnixTime(self.0.get())
-    }
-}
-
-/// Ids in the model's order: the n-th object drawn is the model's object n.
-#[derive(Debug, Default)]
-struct Ids {
-    drops: Cell<u32>,
-    claims: Cell<u32>,
-    objects: Cell<u32>,
-}
-
-fn object_name(n: u32) -> ObjectName {
-    let mut bytes = [0xB0; 16];
-    bytes[12..].copy_from_slice(&n.to_be_bytes());
-    ObjectName::from_array(bytes)
-}
-
-fn bump(counter: &Cell<u32>) -> u32 {
-    counter.set(counter.get() + 1);
-    counter.get()
-}
-
-impl IdSource for &Ids {
-    fn fresh(&self) -> Result<DropId, CustodyError> {
-        let mut bytes = [0xD0; 16];
-        bytes[12..].copy_from_slice(&bump(&self.drops).to_be_bytes());
-        DropId::from_slice(&bytes)
-    }
-
-    fn fresh_claim(&self) -> Result<ClaimToken, CustodyError> {
-        let mut bytes = [0xC1; 32];
-        bytes[28..].copy_from_slice(&bump(&self.claims).to_be_bytes());
-        Ok(ClaimToken::from_array(bytes))
-    }
-
-    fn fresh_object(&self) -> Result<ObjectName, CustodyError> {
-        Ok(object_name(bump(&self.objects)))
-    }
-}
-
-#[derive(Debug)]
-struct Digest;
-
-impl TokenDigest for Digest {
-    fn digest(&self, token: &RevocationToken) -> RevocationDigest {
-        let mut out = *token.expose();
-        out.reverse();
-        RevocationDigest::from_array(out)
-    }
-
-    fn digest_claim(&self, claim: &ClaimToken) -> ClaimDigest {
-        let mut out = *claim.expose();
-        out.reverse();
-        ClaimDigest::from_array(out)
-    }
-}
-
-#[derive(Debug)]
-struct World {
-    kv: MemKv,
-    bucket: Bucket,
-    clock: ManualClock,
-    ids: Ids,
-}
-
-type Inner<'w> = LedgerVault<&'w MemKv, &'w Bucket, &'w Ids, &'w ManualClock>;
-
-/// The relay's fetch to the Durable Object: a fresh vault per request, as
-/// the object builds one per fetch, whose `settle` runs after the reply (the
-/// object's `waitUntil`), here when the harness drives it.
-struct DoLink<'w> {
-    world: &'w World,
-    settles: RefCell<Vec<Rc<Inner<'w>>>>,
-}
-
-impl Link for DoLink<'_> {
-    async fn call(&self, call: Vec<u8>) -> Result<Vec<u8>, CustodyError> {
-        let w = self.world;
-        let vault = Rc::new(LedgerVault::new(&w.kv, &w.bucket, &w.ids, &w.clock));
-        let reply = serve(&*vault, &call).await;
-        self.settles.borrow_mut().push(vault);
-        Ok(reply)
-    }
-}
-
 type Relay<'w> = Custodian<RemoteVault<&'w DoLink<'w>>, &'w Bucket, Digest, &'w Ids>;
-
-// -------------------------------------------------------------------------
-// ITF
-// -------------------------------------------------------------------------
-
-fn int(v: &Value) -> i64 {
-    match v.get("#bigint") {
-        Some(Value::String(s)) => s.parse().expect("bigint"),
-        _ => v.as_i64().unwrap_or_else(|| panic!("not an int: {v}")),
-    }
-}
-
-fn str_of(v: &Value) -> &str {
-    v.as_str().unwrap_or_else(|| panic!("not a string: {v}"))
-}
-
-fn entries(v: &Value) -> &Vec<Value> {
-    v.get("#map").and_then(Value::as_array).unwrap_or_else(|| panic!("not a map: {v}"))
-}
-
-fn map_get<'v>(v: &'v Value, key: &Value) -> &'v Value {
-    let found = entries(v).iter().find(|pair| pair[0] == *key);
-    &found.unwrap_or_else(|| panic!("no key {key} in {v}"))[1]
-}
-
-fn int_map(v: &Value) -> BTreeMap<i64, i64> {
-    entries(v).iter().map(|pair| (int(&pair[0]), int(&pair[1]))).collect()
-}
-
-fn ints(v: &Value) -> BTreeSet<i64> {
-    let items = v.get("#set").and_then(Value::as_array).unwrap_or_else(|| panic!("not a set: {v}"));
-    items.iter().map(int).collect()
-}
 
 fn big(n: i64) -> Value {
     serde_json::json!({ "#bigint": n.to_string() })
 }
 
-/// One state of the trace, its variables by short name.
-struct State<'t>(HashMap<&'t str, &'t Value>);
+fn reader<'t>(s: &State<'t>, r: &str) -> &'t Value {
+    map_get(s.var("readers"), &Value::String(r.to_string()))
+}
 
-impl<'t> State<'t> {
-    fn new(raw: &'t Value) -> Self {
-        let vars = raw.as_object().expect("state").iter().map(|(k, v)| (k.rsplit("::").next().unwrap(), v));
-        Self(vars.collect())
-    }
+fn reader_pc<'t>(s: &State<'t>, r: &str) -> &'t str {
+    str_of(&reader(s, r)["pc"])
+}
 
-    fn var(&self, name: &str) -> &'t Value {
-        self.0.get(name).unwrap_or_else(|| panic!("no variable {name}"))
-    }
-
-    fn action(&self) -> &'t str {
-        str_of(self.var("actionTaken"))
-    }
-
-    /// A nondeterministic pick of the step that led here.
-    fn pick(&self, name: &str) -> &'t Value {
-        let pick = &self.var("nondetPicks")[name];
-        assert_eq!(pick["tag"], "Some", "no pick {name}");
-        &pick["value"]
-    }
-
-    fn reader(&self, r: &str) -> &'t Value {
-        map_get(self.var("readers"), &Value::String(r.to_string()))
-    }
-
-    fn reader_pc(&self, r: &str) -> &'t str {
-        str_of(&self.reader(r)["pc"])
-    }
-
-    fn upload_pc(&self, o: i64) -> &'t str {
-        str_of(&map_get(self.var("uploads"), &big(o))["pc"])
-    }
-
-    fn int(&self, name: &str) -> i64 {
-        int(self.var(name))
-    }
+fn upload_pc<'t>(s: &State<'t>, o: i64) -> &'t str {
+    str_of(&map_get(s.var("uploads"), &big(o))["pc"])
 }
 
 // -------------------------------------------------------------------------
@@ -580,14 +202,14 @@ impl<'r> Harness<'r> {
                 let o = int(after.pick("o"));
                 let outcome = str_of(after.pick("outcome"));
                 self.world.bucket.apply_put(object_name(o as u32), outcome);
-                if before.upload_pc(o) == "putting" && outcome != "ok" {
+                if upload_pc(before, o) == "putting" && outcome != "ok" {
                     match self.finish(&format!("upload:{o}")) {
                         Outcome::Deposited(Err(_)) | Outcome::Unit(Err(_)) => {}
                         other => panic!("a failed PUT must fail the upload: {other:?}"),
                     }
                 }
             }
-            "commitDeposit" => match after.upload_pc(1) {
+            "commitDeposit" => match upload_pc(after, 1) {
                 "done" => match self.finish("upload:1") {
                     Outcome::Deposited(Ok(id)) => self.id = Some(id),
                     other => panic!("the deposit should be filed: {other:?}"),
@@ -600,7 +222,7 @@ impl<'r> Harness<'r> {
             "recordChunk" => {
                 let o = int(after.pick("o"));
                 let key = format!("upload:{o}");
-                if after.upload_pc(o) == "done" {
+                if upload_pc(after, o) == "done" {
                     assert!(matches!(self.finish(&key), Outcome::Unit(Ok(()))), "chunk {o} should be recorded");
                 } else {
                     assert!(self.poll(&key).is_none(), "a refused chunk is discarded");
@@ -623,7 +245,7 @@ impl<'r> Harness<'r> {
                 let r = str_of(after.pick("r"));
                 let key = format!("open:{r}");
                 self.world.bucket.apply_get(&key, str_of(after.pick("outcome")));
-                if after.reader_pc(r) == "done" {
+                if reader_pc(after, r) == "done" {
                     assert!(matches!(self.finish(&key), Outcome::Opened(Err(_))), "{r} gets nothing");
                 }
             }
@@ -633,7 +255,7 @@ impl<'r> Harness<'r> {
                     Outcome::Opened(result) => result,
                     other => panic!("{other:?}"),
                 };
-                let delivered = after.reader_pc(r) == "opened" || after.int("opens") > before.int("opens");
+                let delivered = reader_pc(after, r) == "opened" || after.int("opens") > before.int("opens");
                 match opened {
                     Ok(opened) if delivered => {
                         assert_eq!(opened.payload, manifest());
@@ -653,7 +275,7 @@ impl<'r> Harness<'r> {
                 let future: Fut<'r> =
                     Box::pin(async move { Outcome::Released(relay.release_chunk(&id, index, claim.as_ref()).await) });
                 let out = self.start(&format!("chunk:{r}"), future);
-                match after.reader_pc(r) {
+                match reader_pc(after, r) {
                     "chunkRef" => assert!(out.is_none(), "{r} reads chunk {i} from R2"),
                     _ => assert!(matches!(out, Some(Outcome::Released(Err(_)))), "{r} may not have chunk {i}"),
                 }
@@ -662,13 +284,13 @@ impl<'r> Harness<'r> {
                 let r = str_of(after.pick("r"));
                 let key = format!("chunk:{r}");
                 self.world.bucket.apply_get(&key, str_of(after.pick("outcome")));
-                if after.reader_pc(r) != "gotChunk" {
+                if reader_pc(after, r) != "gotChunk" {
                     assert!(matches!(self.finish(&key), Outcome::Released(Err(_))), "{r} gets nothing");
                 }
             }
             "release" => {
                 let r = str_of(after.pick("r"));
-                let reader = before.reader(r);
+                let reader = reader(before, r);
                 let (i, o) = (int(&reader["idx"]), int(&reader["obj"]));
                 let handed = |s: &State<'_>| int_map(s.var("handCount")).values().sum::<i64>();
                 let released = match self.finish(&format!("chunk:{r}")) {
@@ -815,20 +437,6 @@ impl<'r> Harness<'r> {
     }
 }
 
-fn model_obj(name: &ObjectName) -> i64 {
-    let bytes = name.as_bytes();
-    assert_eq!(bytes[..12], [0xB0; 12], "an object the harness did not draw");
-    i64::from(u32::from_be_bytes(bytes[12..].try_into().unwrap()))
-}
-
-fn names(v: &Value) -> HashSet<ObjectName> {
-    ints(v).iter().map(|&o| object_name(o as u32)).collect()
-}
-
-fn hex(text: &str) -> Vec<u8> {
-    (0..text.len()).step_by(2).map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap()).collect()
-}
-
 fn replay(path: &Path) -> usize {
     let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     let trace: Value = serde_json::from_str(&text).expect("ITF JSON");
@@ -861,25 +469,13 @@ fn replay(path: &Path) -> usize {
     states.len() - 1
 }
 
-fn traces() -> Vec<PathBuf> {
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../specs/traces");
-    let mut found: Vec<PathBuf> = std::fs::read_dir(&dir)
-        .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
-        .map(|entry| entry.unwrap().path())
-        .filter(|p| p.to_string_lossy().ends_with(".itf.json"))
-        .collect();
-    found.sort();
-    found
-}
-
 #[test]
 fn every_trace_of_the_model_replays_on_the_real_vault() {
     // MBT_TRACE=<path> replays one trace, to debug it.
-    let traces = match std::env::var_os("MBT_TRACE") {
-        Some(path) => vec![PathBuf::from(path)],
-        None => traces(),
-    };
-    assert!(!traces.is_empty(), "no trace: run specs/gen_traces.sh");
+    let traces = traces("custody_r2_gc");
+    if std::env::var_os("MBT_TRACE").is_none() {
+        assert!(!traces.is_empty(), "no trace: run specs/gen_traces.sh");
+    }
     for path in traces {
         let steps = replay(&path);
         println!("{}: {steps} steps replayed", path.display());

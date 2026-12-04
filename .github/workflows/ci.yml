@@ -204,7 +204,7 @@ jobs:
       - run: npm ci --ignore-scripts
         working-directory: specs
       # Types, every property under each simulation profile, the scenarios
-      # reached, the known limit B2 and every mutant caught. Apalache
+      # reached, the known limits and every mutant caught. Apalache
       # (./check.sh --verify) needs minutes and a JVM: run it by hand.
       - run: ./check.sh
         working-directory: specs

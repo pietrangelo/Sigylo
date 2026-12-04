@@ -47,9 +47,14 @@ export function relayMessage(error: RelayError): string {
   }
 }
 
-/** A send that broke off before the relay's answer may still have been kept. */
+/**
+ * A send that broke off before the relay's answer may still have been kept.
+ * VaultUnavailable too: the relay says so when it lost the vault's reply,
+ * which may come after the vault committed (specs/pq_request_handshake.qnt,
+ * finding F2).
+ */
 export function mayHaveArrived(error: RelayError): boolean {
-  return error === 'Network' || error === 'Unexpected';
+  return error === 'Network' || error === 'Unexpected' || error === 'VaultUnavailable';
 }
 
 /**
