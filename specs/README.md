@@ -360,7 +360,17 @@ Profiles: `stepCalm`, `stepHandOver` (alice and bob), `stepDevices` and
 (restarts), `stepRestart`, `stepGuess`. Instances:
 - `_main` uses the real pools, the real hourly cap and the real session limit, with one attempt a minute;
 - `_hostile` has a Worker that may serve old keyrings;
-- `_tight` has pools, a cap and a session limit small enough to reach.
+- `_tight` has pools, a cap and a session limit small enough to reach;
+- `_small` is smaller still and hostile, for Apalache.
+
+Apalache explores `step` itself: every property holds on
+`accounts_volatile_do_small` up to 5 steps (about 2.5 minutes). That bound
+covers concurrent registrations, a restart or a stale keyring among them, and
+the first half of a login; it does not reach a finished login (three steps
+enroll an account, six more sign it in), which the simulator and the replayed
+traces cover. Six steps did not finish in 10 minutes, since each step offers
+about thirty actions, so `./check.sh --verify` stops this model at 5 (`DEPTH`
+overrides it).
 
 ### Observations
 

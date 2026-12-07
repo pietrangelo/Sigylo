@@ -37,8 +37,8 @@ expect() { # what got label
   if [ "$1" = "$2" ]; then echo "  pass  $3"; else echo "  FAIL  $3 (got $2)"; failed=1; fi
 }
 
-verify() { # file instance
-  if $QUINT verify --main="$2" --invariant=all_properties --max-steps="${DEPTH:-8}" "$1" \
+verify() { # file instance [depth, default 8; DEPTH overrides]
+  if $QUINT verify --main="$2" --invariant=all_properties --max-steps="${DEPTH:-${3:-8}}" "$1" \
     | grep -q '^\[ok\]'; then echo "  pass  $2"; else echo "  FAIL  $2"; failed=1; fi
 }
 
@@ -181,8 +181,8 @@ for triple in m1_aadNoRecord:A1_sessionBelongsToOwner m2_openNoRecordCheck:A1_se
 done
 
 if [ $VERIFY = 1 ]; then
-  echo "== accounts_volatile_do: Apalache, every property up to ${DEPTH:-8} steps"
-  verify $A accounts_volatile_do_small
+  echo "== accounts_volatile_do: Apalache, every property up to ${DEPTH:-5} steps"
+  verify $A accounts_volatile_do_small 5
 fi
 }
 
