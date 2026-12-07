@@ -1,5 +1,6 @@
 //! The Quint models use the real constants: `specs/custody_r2_gc.qnt` in
-//! minutes, `specs/pq_request_handshake.qnt` in seconds. Their proofs hold
+//! minutes, `specs/pq_request_handshake.qnt` and
+//! `specs/accounts_volatile_do.qnt` in seconds. Their proofs hold
 //! only while they match: this fails as soon as a constant changes on one
 //! side and not the other.
 
@@ -8,6 +9,10 @@ use std::path::PathBuf;
 
 use custody::{CLAIM_WINDOW_SECONDS, GARBAGE_GRACE_SECONDS, Lifetime, RESERVATION_FRESH_SECONDS, RESERVATION_SECONDS};
 use vault::INCOMPLETE_FILE_SECONDS;
+use vault::core::{
+    ATTEMPT_HOUR_SECONDS, ATTEMPT_WINDOW_SECONDS, COUNTER_COST, DEVICE_RESERVE, LOGIN_ATTEMPTS_PER_HOUR,
+    PARKED_LOGIN_COST, REGISTRATION_RESERVE, SHARED_POOL,
+};
 
 fn repo_file(path: &str) -> String {
     let file = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..").join(path);
@@ -91,6 +96,42 @@ fn the_request_model_uses_the_real_constants_in_seconds() {
     let margin = model.get("RECEIPT_MARGIN").expect("RECEIPT_MARGIN");
     assert!(files.contains(&format!("const RECEIPT_MARGIN_SECONDS = {margin};")), "margin changed in files.ts");
     assert!(files.contains(&format!("const INCOMPLETE_FILE_SECONDS = {} * 60;", INCOMPLETE_FILE_SECONDS / 60)));
+}
+
+#[test]
+fn the_accounts_model_uses_the_real_constants_in_seconds() {
+    let model = model_constants("specs/accounts_volatile_do.qnt");
+    let units = |bytes: u64| i64::try_from(bytes / COUNTER_COST).unwrap();
+    let expected = [
+        ("WINDOW", i64::from(ATTEMPT_WINDOW_SECONDS)),
+        ("HOUR", i64::from(ATTEMPT_HOUR_SECONDS)),
+        ("LOGIN_WINDOW", i64::from(access::LOGIN_WINDOW_SECONDS)),
+        ("SESSION", i64::from(access::SESSION_SECONDS)),
+        ("PASS", i64::from(access::PASS_SECONDS)),
+        ("COUNTER", 1),
+        ("LOGIN", units(PARKED_LOGIN_COST)),
+    ];
+    for (name, value) in expected {
+        assert_eq!(model.get(name), Some(&value), "{name} in specs/accounts_volatile_do.qnt");
+    }
+    assert_eq!(PARKED_LOGIN_COST % COUNTER_COST, 0, "the model counts whole units");
+    // The instance the traces replay holds the real pools, cap and session limit.
+    let spec = repo_file("specs/accounts_volatile_do.qnt");
+    let main = spec.split("module accounts_volatile_do_main").nth(1).expect("the main instance");
+    let main = main.split("MUTANT").next().unwrap();
+    for (name, value) in [
+        ("HOURLY", i64::from(LOGIN_ATTEMPTS_PER_HOUR)),
+        ("MAX_SESSIONS", i64::from(access::MAX_SESSIONS)),
+        ("SHARED", units(SHARED_POOL)),
+        ("REG_RESERVE", units(REGISTRATION_RESERVE)),
+        ("DEV_RESERVE", units(DEVICE_RESERVE)),
+    ] {
+        assert!(main.contains(&format!("{name} = {value},")), "{name} = {value} in accounts_volatile_do_main");
+    }
+    // The web client's attempts on a Conflict.
+    let account = repo_file("web/src/lib/account.ts");
+    let tries = model.get("TRIES").expect("TRIES");
+    assert!(account.contains(&format!("attempt < {tries}; attempt++")), "keyring retries changed in account.ts");
 }
 
 /// The orderings the model's proofs rest on, on the real values: a chunk is

@@ -9,7 +9,7 @@ and by replaying their traces against the real Rust code.
 |---|---|---|
 | `custody_r2_gc.qnt` | vault Durable Object, R2 `sigylo-chunks`, garbage cron | done |
 | `pq_request_handshake.qnt` | request mode: key on the relay, the answer's hand-off into the inbox, the sender's client | done |
-| `accounts_volatile_do.qnt` | `SigyloAccounts`: KV state against in-memory OPAQUE logins and counters | planned |
+| `accounts_volatile_do.qnt` | `SigyloAccounts`: the account, keyring and sessions in storage against the OPAQUE logins and attempt counters in memory | done |
 
 Cryptography is out of scope: keys, digests, tokens and payloads are plain
 identifiers. The models check who may see what, when, and that nothing is
@@ -20,10 +20,12 @@ lost or left behind.
 ```sh
 cd specs
 npm ci --ignore-scripts          # Quint 0.35.0, pinned by package-lock.json
-./check.sh                        # types, simulation, scenarios, B2, mutants
+./check.sh                        # types, simulation, scenarios, known limits, mutants
+./check.sh accounts_volatile_do   # one model only (CI runs one job per model)
 ./check.sh --verify               # and Apalache (needs a JVM; downloads Apalache once)
 ./gen_traces.sh                   # rewrites traces/<model>/*.itf.json
 cargo test -p vault --test mbt_custody_r2_gc --test mbt_pq_request_handshake --test spec_constants
+cargo test -p access-adapters --test mbt_accounts_volatile_do
 ```
 
 `QUINT_BACKEND=rust` makes simulation much faster where Quint can download
@@ -280,3 +282,162 @@ The client's half of F1 and F2 is covered by `web/tests/files.test.ts` and
   substituted key from the start.
 - A lost reply is lost after the relay acted; a restart turns every call
   still at work into `VaultUnavailable` for its client.
+
+## `accounts_volatile_do.qnt`
+
+Registration, OPAQUE login, sessions, the keyring, signing out everywhere
+and closing the account, over the accounts Durable Object. Its storage
+keeps the account record, the keyring and the sessions; its memory
+(`Scratch`) keeps the logins between KE2 and KE3 and the attempt counters,
+and loses them when the object restarts.
+
+The use cases (`access::Gatekeeper`) run in the Worker, and each makes
+several requests to the object, one after the other: a login reads the
+record, counts the attempt and parks the login, then takes it, reads the
+record again and opens the session. Other requests run in between. Each
+action is one such request, or one decision of a client, so the model
+explores those interleavings: the name changing hands between KE2 and KE3,
+or between the record read and the open; a sign-out everywhere while a
+login is half done; a restart in the middle of one.
+
+There is one name, so one account id, which changes hands. alice registers
+it and uses it on two devices (`d1`, `d2`). Once she closes it, bob (`b`)
+or mallory (`m`) may register it. mallory also guesses passwords and may
+steal one of alice's tokens.
+
+The cryptography is reduced to a few rules:
+- a device sends KE3 only if its person registered the record that KE2 was made with (otherwise the OPAQUE client fails);
+- the server's login state opens only with that same record, because the record is in its AAD;
+- a pass is bound to a record and an expiry.
+
+Time is in seconds. `spec_constants.rs` checks the constants. It also checks that the replayed instance uses:
+- the real pools, in units of `COUNTER_COST`;
+- the real hourly cap and session limit;
+- the client's 4 tries on `Conflict` in `web/src/lib/account.ts`.
+
+| Action | Code |
+|---|---|
+| `regStart(c)`, `regAdmit(c)` | `Gatekeeper::registration_response`: the record read (a taken name is refused before any budget), then `admit` on the registration budget |
+| `enroll(c)` | `Gatekeeper::register`, `AccountLedger::enroll` |
+| `loginStart(c)`, `loginAdmit(c)`, `loginPark(c)` | `Gatekeeper::begin_login`: the record read and the pass check (device or shared budget), `admit`, `park_login`; the device's OPAQUE client then makes KE3 or fails |
+| `finishTake(c)`, `finishRecord(c)`, `finishOpen(c)` | `Gatekeeper::finish_login`: `take_login`, the record read and the OPAQUE check, `open_session` |
+| `signOut`, `signOutAll`, `closeAccount` | `close_session`, `close_sessions`, `close_account` (then `Scratch::forget_account`) |
+| `kStart`, `kRead`, `kStore` | `AccountService.update` in `web/src/lib/account.ts` over `keyring` and `store_keyring`, with the watermark check |
+| `steal(v)` | mallory copies a live token of alice's |
+| `purge`, `tick`, `evict` | the cron's `purge_expired`, time, a restart of the object (its memory is gone) |
+
+### Properties
+
+| | Property | What it rules out |
+|---|---|---|
+| A1 | `sessionBelongsToOwner` | a session on a record other than the account's current one, or opened by a device of someone other than the person who registered it |
+| A2 | `loginOnce` | a login that opens two sessions, or one after its 60 seconds |
+| A3 | `attemptsBounded` | more than two windows' worth of attempts on one budget in any minute, or of the hourly cap on the shared login budget in any hour, plus one more per restart |
+| A4 | `reservesHold` | a guess charged to the registration or device reserve; a registration, or a device holding the account's share, refused for room |
+| A5 | `closeIsTotal` | a session, keyring or parked login of a closed account; the name's next owner finding a keyring; an old record's pass spending a device budget |
+| A6 | `revocationSticks` | a session from before a sign-out everywhere still alive, a stolen token's included |
+| A7 | `noLostKeyringWrite` | a change a device saw stored missing from the keyring |
+| A8 | `rollbackDetected` | a device building on a keyring older than one it has seen |
+| L1 | `converges` | a purge leaving anything expired, in storage or in memory |
+
+Witnesses (`W_*`, each must be reached):
+- a sign-in;
+- a KE3 refused because the name changed hands after KE2;
+- an open refused because it changed hands after the record read;
+- the name's next owner signed in;
+- a login finished after a sign-out everywhere;
+- a sign-out everywhere ending other sessions, a stolen token's among them;
+- a keyring write retried after `Conflict`;
+- a rolled-back keyring refused;
+- a guesser throttled;
+- a restart in the middle of a login;
+- the device reserve admitting while the shared pool is full;
+- the oldest session evicted;
+- convergence.
+
+Profiles: `stepCalm`, `stepHandOver` (alice and bob), `stepDevices` and
+`stepKeys` (alice's two devices), `stepMinutes`, `stepDays`, `stepChaos`
+(restarts), `stepRestart`, `stepGuess`. Instances:
+- `_main` uses the real pools, the real hourly cap and the real session limit, with one attempt a minute;
+- `_hostile` has a Worker that may serve old keyrings;
+- `_tight` has pools, a cap and a session limit small enough to reach.
+
+### Observations
+
+No property fails on the code as it is. The model makes two things precise:
+
+- A login whose record read came before a `close_account` can still be
+  parked after it, so `forget_account` does not see it. It is harmless,
+  because its state is sealed to the old record: `finish_login` refuses it
+  even when the name has a new owner. The AAD is the only guard there, and
+  `m1` shows it.
+- An account takes the device reserve from one bucket at a time, and a
+  bucket is one pass. A second device of the same account is charged to
+  the shared pool, so a flood of guesses can refuse it until the first
+  device's share is free again. This is by design (`scratch.rs`), and A4
+  is stated for the bucket that holds the share.
+
+### Known limit
+
+`accounts_volatile_do_restarts` must break `K_restartResets`, which is A3
+without the restarts' slack. A restart forgets the counters, so two
+restarts within a minute give a guesser three windows of attempts at once.
+This is audit M1, accepted: the object stays awake while its memory holds
+anything, so only a deploy or a crash restarts it.
+
+### Mutants
+
+`accounts_volatile_do_mutants.qnt`:
+
+| Mutant | Bug | Caught by |
+|---|---|---|
+| m1 | the login state sealed without the record in its AAD | A1 |
+| m2 | `open_session` without the record check | A1 |
+| m3 | `take_login` hands back an expired login | A2 |
+| m4 | an attempt window of one second | A3 |
+| m5 | the hourly cap never checked | A3 |
+| m6 | guesses charged to the device reserve first | A4 |
+| m7 | a pass not bound to the record | A5 |
+| m8 | `close_account` leaves the keyring | A5 |
+| m9 | `close_sessions` ends only the caller's session | A6 |
+| m10 | `store_keyring` without the version check | A7 |
+| m11 | the device skips its watermark | A8 |
+
+### Model-based tests
+
+`crates/access-adapters/tests/mbt_accounts_volatile_do.rs` replays the traces in `traces/accounts_volatile_do/`: the witnesses of `_main`, the hostile rollback, the restart limit and four random walks of `stepChaos`, 17 traces and 1249 steps.
+
+The stack is the real one:
+- a `Gatekeeper` with the real OPAQUE, device passes and session digests;
+- `RemoteAccounts` and `VaultThrottle` over the wire;
+- `serve_accounts` on an `AccountLedger` and its `Scratch`.
+
+Each use case is a future, and each of its requests waits for the harness. One step lets exactly one request through, so the requests interleave as in the trace. The devices run the real OPAQUE client, so a KE3 comes only out of the right password.
+
+What the relay answered must be what the model says. After each step, these must equal the model's:
+- the account record;
+- the keyring;
+- the session records;
+- the memory's logins, counters and pool units;
+- the clock.
+
+The replay catches five bugs injected into the Rust code:
+- the record left out of the login state's AAD;
+- `open_session` without its record check;
+- `take_login` handing back an expired login;
+- `close_sessions` ending one session;
+- `store_keyring` without its version check.
+
+### Modelling choices
+
+- One name, alice's two devices, bob, mallory; up to `MAX_TRIES`
+  registrations and logins per client.
+- Pools, the per-minute limit, the hourly cap and `MAX_SESSIONS` are
+  parameters. The replayed instances use the real ones, with the limit
+  that `VaultThrottle` receives set to 1.
+- Not modelled: the cap of 16 device buckets per account, the cap of 65,536
+  hourly tallies, the daily row allowances and byte ceilings of the
+  storage. None of them is reached by a run, and unit tests in `scratch.rs`
+  and `accounts.rs` cover them.
+- A hostile Worker may serve an old keyring. Its writes still go through
+  the object's version check.

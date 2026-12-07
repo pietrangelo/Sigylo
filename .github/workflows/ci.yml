@@ -194,8 +194,12 @@ jobs:
         working-directory: web
 
   specs:
-    name: Formal models (Quint)
+    name: Formal models (Quint, ${{ matrix.model }})
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        model: [custody_r2_gc, pq_request_handshake, accounts_volatile_do]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
@@ -204,11 +208,13 @@ jobs:
       - run: npm ci --ignore-scripts
         working-directory: specs
       # Types, every property under each simulation profile, the scenarios
-      # reached, the known limits and every mutant caught. Apalache
+      # reached, the known limits and every mutant caught, one model per
+      # job. Apalache
       # (./check.sh --verify) needs minutes and a JVM: run it by hand.
-      - run: ./check.sh
+      - run: ./check.sh "$MODEL"
         working-directory: specs
         env:
+          MODEL: ${{ matrix.model }}
           SAMPLES: 300
 
   e2e:

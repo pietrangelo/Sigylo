@@ -3,7 +3,10 @@
 # property under each step profile, reachability of the scenarios the
 # properties are about (so none holds vacuously), the known limits, and
 # that every mutant in *_mutants.qnt is caught.
-# With --verify, also runs Apalache (bounded model checking, needs a JVM).
+#   ./check.sh [--verify] [model...]
+# The models are custody_r2_gc, pq_request_handshake, accounts_volatile_do
+# (all by default). With --verify, also runs Apalache (bounded model
+# checking, needs a JVM).
 set -uo pipefail
 cd "$(dirname "$0")"
 QUINT=${QUINT:-./node_modules/.bin/quint}   # npm ci --ignore-scripts first
@@ -14,6 +17,12 @@ HUNT=${HUNT:-5000}
 STEPS=${STEPS:-100}
 SEED=${SEED:-7}
 failed=0
+VERIFY=0
+MODELS=()
+for arg in "$@"; do
+  if [ "$arg" = --verify ]; then VERIFY=1; else MODELS+=("$arg"); fi
+done
+[ ${#MODELS[@]} -gt 0 ] || MODELS=(custody_r2_gc pq_request_handshake accounts_volatile_do)
 
 run() { # main step invariant [file [samples]] -> prints ok | violation | error
   local out
@@ -28,10 +37,20 @@ expect() { # what got label
   if [ "$1" = "$2" ]; then echo "  pass  $3"; else echo "  FAIL  $3 (got $2)"; failed=1; fi
 }
 
-echo "== typecheck"
-for f in custody_r2_gc.qnt custody_r2_gc_mutants.qnt pq_request_handshake.qnt pq_request_handshake_mutants.qnt; do
-  if $QUINT typecheck "$f" >/dev/null; then echo "  pass  $f"; else echo "  FAIL  $f"; failed=1; fi
-done
+verify() { # file instance
+  if $QUINT verify --main="$2" --invariant=all_properties --max-steps="${DEPTH:-8}" "$1" \
+    | grep -q '^\[ok\]'; then echo "  pass  $2"; else echo "  FAIL  $2"; failed=1; fi
+}
+
+typecheck() { # model
+  for f in "$1.qnt" "$1_mutants.qnt"; do
+    if $QUINT typecheck "$f" >/dev/null; then echo "  pass  $f"; else echo "  FAIL  $f"; failed=1; fi
+  done
+}
+
+custody_r2_gc() {
+echo "== custody_r2_gc: typecheck"
+typecheck custody_r2_gc
 
 echo "== custody_r2_gc: properties hold ($SAMPLES runs of $STEPS steps each)"
 for main in custody_r2_gc_main custody_r2_gc_secret; do
@@ -65,7 +84,18 @@ for triple in m1_noFreshness:S1_liveObjectsDurable m2_forgetOnFailure:S3_everyOb
   expect violation "$got" "$m breaks $inv"
 done
 
+if [ $VERIFY = 1 ]; then
+  echo "== custody_r2_gc: Apalache, every property up to ${DEPTH:-8} steps"
+  verify custody_r2_gc.qnt custody_r2_gc_small
+  verify custody_r2_gc.qnt custody_r2_gc_secret
+fi
+}
+
+pq_request_handshake() {
 R=pq_request_handshake.qnt
+echo "== pq_request_handshake: typecheck"
+typecheck pq_request_handshake
+
 echo "== pq_request_handshake: properties hold ($SAMPLES runs of $STEPS steps each)"
 for main in pq_request_handshake_main pq_request_handshake_secret; do
   for step in step stepCalm stepMinutes stepLossy stepSlow stepChaos; do
@@ -102,13 +132,65 @@ for triple in m1_noExpiryCheck:R4_noLateAnswer m2_twoSteps:R2_atomicHandOff \
   expect violation "$got" "$m breaks $inv"
 done
 
-if [ "${1:-}" = --verify ]; then
-  echo "== Apalache: every property up to ${DEPTH:-8} steps"
-  for pair in custody_r2_gc.qnt:custody_r2_gc_small custody_r2_gc.qnt:custody_r2_gc_secret \
-    $R:pq_request_handshake_small; do
-    if $QUINT verify --main="${pair##*:}" --invariant=all_properties --max-steps="${DEPTH:-8}" "${pair%%:*}" \
-      | grep -q '^\[ok\]'; then echo "  pass  ${pair##*:}"; else echo "  FAIL  ${pair##*:}"; failed=1; fi
-  done
+if [ $VERIFY = 1 ]; then
+  echo "== pq_request_handshake: Apalache, every property up to ${DEPTH:-8} steps"
+  verify $R pq_request_handshake_small
 fi
+}
+
+accounts_volatile_do() {
+A=accounts_volatile_do.qnt
+echo "== accounts_volatile_do: typecheck"
+typecheck accounts_volatile_do
+
+echo "== accounts_volatile_do: properties hold ($SAMPLES runs of $STEPS steps each)"
+for main in accounts_volatile_do_main accounts_volatile_do_hostile accounts_volatile_do_tight; do
+  for step in step stepCalm stepHandOver stepDevices stepKeys stepMinutes stepDays stepChaos stepRestart stepGuess; do
+    expect ok "$(run "$main" "$step" all_properties $A)" "$main $step"
+  done
+done
+
+echo "== scenarios are reached"
+for pair in stepCalm:W_signedIn stepHandOver:W_handoverRefused stepHandOver:W_nameChangedHands \
+  stepDevices:W_loginAfterRevoke stepDevices:W_revokedOthers stepCalm:W_stolenRevoked \
+  stepKeys:W_conflictRetried stepMinutes:W_throttled stepRestart:W_restartMidLogin stepDays:W_converged; do
+  expect violation "$(run accounts_volatile_do_main "${pair%%:*}" "${pair##*:}" $A "$HUNT")" "${pair##*:}"
+done
+expect violation "$(STEPS=150 run accounts_volatile_do_main stepDevices W_openRaceRefused $A "$HUNT")" W_openRaceRefused
+expect violation "$(run accounts_volatile_do_hostile stepKeys W_rollbackRefused $A "$HUNT")" "W_rollbackRefused (hostile)"
+for pair in stepDevices:W_sessionEvicted stepCalm:W_deviceReserveSaves; do
+  expect violation "$(run accounts_volatile_do_tight "${pair%%:*}" "${pair##*:}" $A "$HUNT")" "${pair##*:} (tight)"
+done
+
+echo "== known limit: restarts forget the attempt counters"
+expect violation "$(run accounts_volatile_do_restarts stepGuess K_restartResets $A "$HUNT")" \
+  "two restarts within a minute give three windows"
+
+echo "== mutants are caught"
+for triple in m1_aadNoRecord:A1_sessionBelongsToOwner m2_openNoRecordCheck:A1_sessionBelongsToOwner \
+  m3_takeExpired:A2_loginOnce m4_shortWindow:A3_attemptsBounded m5_noHourly:A3_attemptsBounded \
+  m6_loginInDeviceReserve:A4_reservesHold m7_passIgnoresRecord:A5_closeIsTotal \
+  m8_closeKeepsKeyring:A5_closeIsTotal m9_closeOne:A6_revocationSticks m10_noCas:A7_noLostKeyringWrite \
+  m11_noWatermark:A8_rollbackDetected; do
+  m=${triple%%:*}; inv=${triple##*:}; got=ok
+  for step in stepGuess stepDevices stepKeys stepHandOver stepMinutes stepCalm; do
+    got=$(run "$m" "$step" "$inv" accounts_volatile_do_mutants.qnt "$HUNT")
+    [ "$got" = violation ] && break
+  done
+  expect violation "$got" "$m breaks $inv"
+done
+
+if [ $VERIFY = 1 ]; then
+  echo "== accounts_volatile_do: Apalache, every property up to ${DEPTH:-8} steps"
+  verify $A accounts_volatile_do_small
+fi
+}
+
+for model in "${MODELS[@]}"; do
+  case $model in
+    custody_r2_gc|pq_request_handshake|accounts_volatile_do) "$model" ;;
+    *) echo "unknown model $model" >&2; exit 2 ;;
+  esac
+done
 
 exit $failed
