@@ -24,6 +24,7 @@ dependencies = [
  "hmac 0.12.1",
  "opaque-ke",
  "rand_chacha",
+ "serde_json",
  "sha2 0.10.9",
  "vault",
  "zeroize",
