@@ -2,7 +2,7 @@
   "name": "sigylo-specs",
   "private": true,
   "description": "Quint models of Sigylo's concurrency boundaries; see README.md",
-  "license": "Apache-2.0",
+  "license": "AGPL-3.0-only",
   "devDependencies": {
     "@informalsystems/quint": "0.35.0"
   }

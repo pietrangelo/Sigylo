@@ -29,4 +29,4 @@ bash scripts/e2e.sh
 
 Installable app (Tauri, desktop and ready for mobile): see [app/README.md](app/README.md).
 
-Code licence: Apache-2.0 (see [LICENSE](LICENSE) and [NOTICE](NOTICE)). Use of the service at sigylo.net is governed by the terms of service and the privacy policy, linked from the site footer.
+Code licence: AGPL-3.0-only (see [LICENSE](LICENSE) and [NOTICE](NOTICE)). Use of the service at sigylo.net is governed by the terms of service and the privacy policy, linked from the site footer.

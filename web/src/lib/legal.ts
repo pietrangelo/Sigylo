@@ -1,6 +1,6 @@
 // Terms of service and privacy notice of the hosted service at sigylo.net, in
 // the same five languages as the interface. Plain text only: the page renders
-// every string as text, never as HTML. The Apache License 2.0 covers the
+// every string as text, never as HTML. The GNU AGPL v3.0 covers the
 // source code; these texts cover only the service run at sigylo.net.
 
 import type { Language } from './i18n';
@@ -12,7 +12,7 @@ export const operator = {
 } as const;
 
 /** Date of the last change to any of these texts (ISO 8601). */
-export const LEGAL_UPDATED = '2026-11-06';
+export const LEGAL_UPDATED = '2026-12-24';
 
 export interface LegalSection {
   heading: string;
@@ -76,10 +76,10 @@ const it: LegalTexts = {
         ],
       },
       {
-        heading: `Codice aperto e Apache License 2.0`,
+        heading: `Codice aperto e GNU AGPL v3.0`,
         body: [
-          `Il codice sorgente di Sigylo è distribuito con la Apache License 2.0. La licenza regola la copia, la modifica e la redistribuzione del codice, comprese la sua esclusione di garanzia (sezione 7) e la limitazione di responsabilità (sezione 8). Questi termini regolano invece solo l'uso del servizio su sigylo.net: chi esegue una propria copia del codice segue la licenza, non questi termini.`,
-          `La licenza non concede diritti sui marchi (sezione 6): il nome Sigylo e il suo logo identificano questo servizio, e una versione modificata deve usare un altro nome. I componenti di terze parti restano soggetti alle proprie licenze; le attribuzioni sono nel file NOTICE del codice.`,
+          `Il codice sorgente di Sigylo è distribuito con la GNU AGPL v3.0. La licenza regola la copia, la modifica e la redistribuzione del codice, comprese la sua esclusione di garanzia (sezione 15) e la limitazione di responsabilità (sezione 16). Questi termini regolano invece solo l'uso del servizio su sigylo.net: chi esegue una propria copia del codice segue la licenza, non questi termini.`,
+          `La licenza non concede diritti sui marchi (sezione 7, lettera e): il nome Sigylo e il suo logo identificano questo servizio, e una versione modificata deve usare un altro nome. I componenti di terze parti restano soggetti alle proprie licenze; le attribuzioni sono nel file NOTICE del codice.`,
         ],
       },
       {
@@ -209,10 +209,10 @@ const en: LegalTexts = {
         ],
       },
       {
-        heading: `Open source and the Apache License 2.0`,
+        heading: `Open source and the GNU AGPL v3.0`,
         body: [
-          `The source code of Sigylo is distributed under the Apache License 2.0. The licence governs copying, modifying and redistributing the code, including its disclaimer of warranty (section 7) and limitation of liability (section 8). These terms govern only the use of the service at sigylo.net: whoever runs their own copy of the code follows the licence, not these terms.`,
-          `The licence grants no trademark rights (section 6): the name Sigylo and its logo identify this service, and a modified version must use another name. Third-party components keep their own licences; the attributions are in the NOTICE file of the code.`,
+          `The source code of Sigylo is distributed under the GNU AGPL v3.0. The licence governs copying, modifying and redistributing the code, including its disclaimer of warranty (section 15) and limitation of liability (section 16). These terms govern only the use of the service at sigylo.net: whoever runs their own copy of the code follows the licence, not these terms.`,
+          `The licence grants no trademark rights (section 7(e)): the name Sigylo and its logo identify this service, and a modified version must use another name. Third-party components keep their own licences; the attributions are in the NOTICE file of the code.`,
         ],
       },
       {
@@ -342,10 +342,10 @@ const fr: LegalTexts = {
         ],
       },
       {
-        heading: `Code ouvert et Apache License 2.0`,
+        heading: `Code ouvert et GNU AGPL v3.0`,
         body: [
-          `Le code source de Sigylo est distribué sous Apache License 2.0. La licence régit la copie, la modification et la redistribution du code, y compris son exclusion de garantie (section 7) et sa limitation de responsabilité (section 8). Ces conditions ne régissent que l'utilisation du service sur sigylo.net : quiconque exécute sa propre copie du code suit la licence, pas ces conditions.`,
-          `La licence n'accorde aucun droit sur les marques (section 6) : le nom Sigylo et son logo identifient ce service, et une version modifiée doit porter un autre nom. Les composants tiers restent soumis à leurs propres licences ; les attributions figurent dans le fichier NOTICE du code.`,
+          `Le code source de Sigylo est distribué sous GNU AGPL v3.0. La licence régit la copie, la modification et la redistribution du code, y compris son exclusion de garantie (section 15) et sa limitation de responsabilité (section 16). Ces conditions ne régissent que l'utilisation du service sur sigylo.net : quiconque exécute sa propre copie du code suit la licence, pas ces conditions.`,
+          `La licence n'accorde aucun droit sur les marques (section 7, point e) : le nom Sigylo et son logo identifient ce service, et une version modifiée doit porter un autre nom. Les composants tiers restent soumis à leurs propres licences ; les attributions figurent dans le fichier NOTICE du code.`,
         ],
       },
       {
@@ -475,10 +475,10 @@ const es: LegalTexts = {
         ],
       },
       {
-        heading: `Código abierto y Apache License 2.0`,
+        heading: `Código abierto y GNU AGPL v3.0`,
         body: [
-          `El código fuente de Sigylo se distribuye con la Apache License 2.0. La licencia regula la copia, la modificación y la redistribución del código, incluidas su exclusión de garantía (sección 7) y su limitación de responsabilidad (sección 8). Estos términos regulan solo el uso del servicio en sigylo.net: quien ejecute su propia copia del código sigue la licencia, no estos términos.`,
-          `La licencia no concede derechos sobre marcas (sección 6): el nombre Sigylo y su logotipo identifican este servicio, y una versión modificada debe usar otro nombre. Los componentes de terceros conservan sus propias licencias; las atribuciones están en el archivo NOTICE del código.`,
+          `El código fuente de Sigylo se distribuye con la GNU AGPL v3.0. La licencia regula la copia, la modificación y la redistribución del código, incluidas su exclusión de garantía (sección 15) y su limitación de responsabilidad (sección 16). Estos términos regulan solo el uso del servicio en sigylo.net: quien ejecute su propia copia del código sigue la licencia, no estos términos.`,
+          `La licencia no concede derechos sobre marcas (sección 7, letra e): el nombre Sigylo y su logotipo identifican este servicio, y una versión modificada debe usar otro nombre. Los componentes de terceros conservan sus propias licencias; las atribuciones están en el archivo NOTICE del código.`,
         ],
       },
       {
@@ -608,10 +608,10 @@ const de: LegalTexts = {
         ],
       },
       {
-        heading: `Offener Quellcode und Apache License 2.0`,
+        heading: `Offener Quellcode und GNU AGPL v3.0`,
         body: [
-          `Der Quellcode von Sigylo steht unter der Apache License 2.0. Die Lizenz regelt das Kopieren, Ändern und Weitergeben des Codes, einschließlich ihres Gewährleistungsausschlusses (Abschnitt 7) und ihrer Haftungsbeschränkung (Abschnitt 8). Diese Bedingungen regeln nur die Nutzung des Dienstes unter sigylo.net: Wer eine eigene Kopie des Codes betreibt, folgt der Lizenz, nicht diesen Bedingungen.`,
-          `Die Lizenz gewährt keine Markenrechte (Abschnitt 6): Der Name Sigylo und sein Logo kennzeichnen diesen Dienst, und eine veränderte Version muss einen anderen Namen tragen. Komponenten Dritter unterliegen weiter ihren eigenen Lizenzen; die Hinweise stehen in der NOTICE-Datei des Codes.`,
+          `Der Quellcode von Sigylo steht unter der GNU AGPL v3.0. Die Lizenz regelt das Kopieren, Ändern und Weitergeben des Codes, einschließlich ihres Gewährleistungsausschlusses (Abschnitt 15) und ihrer Haftungsbeschränkung (Abschnitt 16). Diese Bedingungen regeln nur die Nutzung des Dienstes unter sigylo.net: Wer eine eigene Kopie des Codes betreibt, folgt der Lizenz, nicht diesen Bedingungen.`,
+          `Die Lizenz gewährt keine Markenrechte (Abschnitt 7 Buchstabe e): Der Name Sigylo und sein Logo kennzeichnen diesen Dienst, und eine veränderte Version muss einen anderen Namen tragen. Komponenten Dritter unterliegen weiter ihren eigenen Lizenzen; die Hinweise stehen in der NOTICE-Datei des Codes.`,
         ],
       },
       {

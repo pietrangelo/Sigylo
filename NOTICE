@@ -1,11 +1,15 @@
 Sigylo
 Copyright 2026 Pietrangelo Masala
 
-This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+This product is licensed under the GNU Affero General Public License,
+version 3 only (AGPL-3.0-only, see LICENSE). Versions published before this
+change remain available under the Apache License, Version 2.0, to whoever
+received them under it.
 
 The name "Sigylo" and its logo identify the service at https://sigylo.net.
-The licence grants no permission to use them (section 6): a modified
-version must be distributed under another name.
+As an additional term under section 7(e) of the licence, no permission is
+granted to use them as trademarks: a modified version must be distributed
+under another name.
 
 This product bundles third-party software, each under its own licence:
 the RustCrypto crates (MIT or Apache-2.0), wasm-bindgen (MIT or

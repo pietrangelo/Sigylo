@@ -47,7 +47,7 @@ describe('legal', () => {
         expect(doc).toContain(operator.name);
         expect(doc).toContain(operator.email);
       }
-      expect(terms).toContain('Apache License 2.0');
+      expect(terms).toContain('GNU AGPL v3.0');
       expect(terms).toContain('sigylo.net');
       expect(privacy).toContain('Cloudflare');
       expect(privacy).toContain('Durable Object');
@@ -170,7 +170,7 @@ describe('legal', () => {
       expect(operator.email).toMatch(/^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i);
       const notice = readFileSync(new URL('../../NOTICE', import.meta.url), 'utf8');
       expect(notice).not.toMatch(UNFILLED);
-      expect(notice).toContain('Apache License, Version 2.0');
+      expect(notice).toContain('AGPL-3.0-only');
     });
 
     it('security.txt (RFC 9116) names the operator and has not expired', () => {
