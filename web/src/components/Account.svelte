@@ -2,6 +2,7 @@
   import { Accounts } from '../lib/account';
   import { engine, loadEngine } from '../lib/crypto';
   import { decodeExact } from '../lib/base64url';
+  import { destroySecret } from '../lib/destroy';
   import { t } from '../lib/i18n';
   import { removeSeal, type Seal } from '../lib/keyring';
   import { accountMessage, formatExpiry, relayMessage } from '../lib/messages';
@@ -20,6 +21,8 @@
   let notice = $state('');
   let seals: Seal[] = $state([]);
   let confirmingClose = $state(false);
+  // What became of the last seal destroyed from the list.
+  let destroyed: 'Destroyed' | 'AlreadyGone' | null = $state(null);
 
   const session = $derived(signedIn.session);
 
@@ -54,6 +57,7 @@
       const result = mode === 'signUp' ? await accounts.register(username, password) : await accounts.signIn(username, password);
       password = '';
       if (result.ok) {
+        destroyed = null;
         signedIn.session = result.value;
         username = '';
       } else {
@@ -69,20 +73,33 @@
   }
 
   async function destroy(seal: Seal) {
-    const live = currentSession();
-    const id = decodeExact(seal.id, 16);
-    const token = decodeExact(seal.token, 32);
-    if (live === null || id === null || token === null) return;
+    // One at a time: a double click would ask twice.
+    if (busy) return;
+    destroyed = null;
     error = '';
-    const revoked = await relay.revoke(id, token);
-    // Gone already (read, expired or destroyed elsewhere) is as good as destroyed.
-    if (!revoked.ok && revoked.error !== 'NotFound') {
-      error = relayMessage(revoked.error);
+    const live = currentSession();
+    if (live === null) {
+      // Nothing was destroyed: silence would look like success.
+      fail('Unauthorized');
       return;
     }
-    const updated = await accounts.update(live, (k) => removeSeal(k, seal.id));
-    if (updated.ok) seals = updated.value.seals;
-    else fail(updated.error);
+    const id = decodeExact(seal.id, 16);
+    const token = decodeExact(seal.token, 32);
+    if (id === null || token === null) return;
+    busy = true;
+    try {
+      const result = await destroySecret(relay, id, token);
+      if (result !== 'Destroyed' && result !== 'AlreadyGone') {
+        error = relayMessage(result);
+        return;
+      }
+      destroyed = result;
+      const updated = await accounts.update(live, (k) => removeSeal(k, seal.id));
+      if (updated.ok) seals = updated.value.seals;
+      else fail(updated.error);
+    } finally {
+      busy = false;
+    }
   }
 
   async function signOut() {
@@ -159,11 +176,13 @@
         {#each seals as seal (seal.id)}
           <li>
             <span class="small">{t.sealedOn} {formatExpiry(seal.sealed)} · {t.expiresAt} {formatExpiry(seal.expires)}</span>
-            <button class="secondary" onclick={() => destroy(seal)} data-testid="destroy-seal">{t.destroy}</button>
+            <button class="secondary" onclick={() => destroy(seal)} disabled={busy} data-testid="destroy-seal">{t.destroy}</button>
           </li>
         {/each}
       </ul>
     {/if}
+    {#if destroyed === 'Destroyed'}<p class="success" role="status" data-testid="revoked">{t.revoked}</p>{/if}
+    {#if destroyed === 'AlreadyGone'}<p class="notice" role="alert" data-testid="already-gone">{t.alreadyGone}</p>{/if}
     {#if error}<p class="error" role="alert">{error}</p>{/if}
     <div class="row">
       <button class="secondary" onclick={signOut} data-testid="sign-out">{t.signOut}</button>

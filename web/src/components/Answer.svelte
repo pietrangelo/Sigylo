@@ -153,6 +153,7 @@
     <p class="error" role="alert" data-testid="not-expected">{t.notExpectedSender}</p>
   {:else}
     <p class="muted">{t.answerIntro}</p>
+    <p class="notice" data-testid="who-asks">{t.answerWho}</p>
     <form class="stack" onsubmit={send}>
       <SecretField id="answer-secret" bind:kind bind:text={secret} bind:file />
       <SealOptions bind:retention bind:lifetime bind:passphrase />

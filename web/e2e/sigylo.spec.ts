@@ -43,7 +43,9 @@ test('burn after reading: opens once with the passphrase, then is gone', async (
   await reader.getByTestId('open-passphrase').fill('sbagliata');
   await reader.getByTestId('reveal').click();
   await expect(reader.getByTestId('open-error')).toBeVisible();
-  // The envelope was burned by that read but is still in memory: retry works.
+  // The envelope was burned by that read but is still in memory: retry works,
+  // and the page says that closing it would lose the secret.
+  await expect(reader.getByTestId('only-copy')).toHaveText(catalogs.it.onlyCopyHere);
   await reader.getByTestId('open-passphrase').fill('seconda chiave');
   await reader.getByTestId('reveal').click();
   await expect(reader.getByTestId('plaintext')).toHaveValue(SECRET);
@@ -201,6 +203,69 @@ test('the sender can destroy a secret before it is read', async ({ page, browser
   await expect(reader.getByTestId('open-error')).toBeVisible();
 });
 
+test('destroying a secret someone already opened says so', async ({ page, browser }) => {
+  const { link, revoke } = await sealSecret(page);
+  const reader = await freshPage(browser);
+  await reader.goto(link);
+  await reader.getByTestId('reveal').click();
+  await expect(reader.getByTestId('plaintext')).toHaveValue(SECRET);
+
+  const sender = await freshPage(browser);
+  await sender.goto(revoke);
+  await sender.getByTestId('revoke').click();
+  await expect(sender.getByTestId('already-gone')).toHaveText(catalogs.it.alreadyGone);
+  await expect(sender.getByTestId('revoked')).toHaveCount(0);
+});
+
+test('a passphrase survives a tab change, is never empty, and the result says if it is needed', async ({ page, browser }) => {
+  await page.goto('/');
+  await page.getByTestId('secret').fill(SECRET);
+  await page.getByTestId('with-passphrase').check();
+  // Ticked but empty: refused, not sealed without.
+  await page.getByTestId('seal').click();
+  await expect(page.getByTestId('passphrase')).toBeFocused();
+  await expect(page.getByTestId('sent')).toHaveCount(0);
+
+  await page.getByTestId('passphrase').fill('quattro parole a caso');
+  await page.getByTestId('tab-receive').click();
+  await page.getByTestId('tab-send').click();
+  await expect(page.getByTestId('with-passphrase')).toBeChecked();
+  await expect(page.getByTestId('passphrase')).toHaveValue('quattro parole a caso');
+  await page.getByTestId('seal').click();
+  await expect(page.getByTestId('opens-with')).toHaveText(catalogs.it.opensWithPassphrase);
+
+  // Opened without the link's hint, the page finds out only once the server copy is gone.
+  const reader = await freshPage(browser);
+  await reader.goto((await page.getByTestId('secret-link').inputValue()).replace(/\/p$/, ''));
+  await reader.getByTestId('reveal').click();
+  await expect(reader.getByTestId('only-copy')).toBeVisible();
+  await reader.getByTestId('open-passphrase').fill('quattro parole a caso');
+  await reader.getByTestId('reveal').click();
+  await expect(reader.getByTestId('plaintext')).toHaveValue(SECRET);
+  await expect(reader.getByTestId('only-copy')).toHaveCount(0);
+
+  // The next secret starts clean, and a tick taken off drops the passphrase.
+  await page.getByRole('button', { name: catalogs.it.another }).click();
+  await expect(page.getByTestId('with-passphrase')).not.toBeChecked();
+  await page.getByTestId('secret').fill(SECRET);
+  await page.getByTestId('with-passphrase').check();
+  await page.getByTestId('passphrase').fill('ripensamento');
+  await page.getByTestId('with-passphrase').uncheck();
+  await page.getByTestId('seal').click();
+  await expect(page.getByTestId('opens-with')).toHaveText(catalogs.it.opensWithLink);
+  expect(await page.getByTestId('secret-link').inputValue()).not.toMatch(/\/p$/);
+});
+
+test('a secret kept until expiry is not called the only copy after a wrong passphrase', async ({ page, browser }) => {
+  const { link } = await sealSecret(page, { passphrase: 'quella giusta', retention: 'expiry' });
+  const reader = await freshPage(browser);
+  await reader.goto(link);
+  await reader.getByTestId('open-passphrase').fill('sbagliata');
+  await reader.getByTestId('reveal').click();
+  await expect(reader.getByTestId('open-error')).toBeVisible();
+  await expect(reader.getByTestId('only-copy')).toHaveCount(0);
+});
+
 test('switching tabs keeps the links just made, and a request keeps its own lifetime', async ({ page }) => {
   await page.goto('/');
   await page.getByTestId('lifetime').selectOption('300');
@@ -246,6 +311,7 @@ test('request mode: sealed to the recipient’s post-quantum key and signed by t
   await sender.goto(requestLink);
   await expect(sender.getByTestId('sender-code')).toHaveText(SENDER_CODE);
   const code = await sender.getByTestId('sender-code').textContent();
+  await expect(sender.getByTestId('who-asks')).toHaveText(catalogs.it.answerWho);
   await sender.getByTestId('secret').fill(SECRET);
   await sender.getByTestId('answer').click();
   await expect(sender.getByTestId('answered')).toBeVisible();
@@ -256,6 +322,12 @@ test('request mode: sealed to the recipient’s post-quantum key and signed by t
   await expect(recipient.getByTestId('plaintext')).toHaveValue(SECRET);
   await expect(recipient.getByTestId('sender-code')).toHaveText(code!);
   await expect(recipient.getByTestId('unsigned')).toHaveCount(0);
+
+  // The answer burned: a second visit warns that someone else may have read it.
+  const later = await freshPage(browser);
+  await later.goto(inboxLink);
+  await later.getByTestId('reveal').click();
+  await expect(later.getByTestId('open-error')).toHaveText(catalogs.it.inboxEmpty);
 });
 
 async function senderCodeOf(page: Page): Promise<string> {
@@ -290,6 +362,8 @@ test('a request can wait for one expected sender, and only that sender', async (
   await recipient.getByTestId('reveal').click();
   await expect(recipient.getByTestId('plaintext')).toHaveValue(SECRET);
   await expect(recipient.getByTestId('sender-code')).toHaveText(code);
+  // Checked against the request, whoever made it: no promise about the person.
+  await expect(recipient.getByTestId('signed')).toContainText(catalogs.it.expectedSenderOk);
 });
 
 test.describe('adversary', () => {
@@ -312,6 +386,8 @@ test.describe('adversary', () => {
     await recipient.goto(inboxLink);
     await recipient.getByTestId('reveal').click();
     await expect(recipient.getByTestId('open-error')).toHaveText(catalogs.it.errUnexpectedSender);
+    // Burned, but no retry can open it: nobody is told to keep this page.
+    await expect(recipient.getByTestId('only-copy')).toHaveCount(0);
     await expect(recipient.getByTestId('plaintext')).toHaveCount(0);
   });
 
@@ -680,6 +756,50 @@ test('account: sign up, keep seals across devices, destroy one, close the accoun
     expect(line).not.toContain(encodeURIComponent(password));
   }
   expect(wire.some((l) => l.includes('/api/account/login/finish'))).toBe(true);
+});
+
+test('account: destroying a seal says when it was already opened, and a second press is no alarm', async ({ browser }) => {
+  test.setTimeout(120_000);
+  const page = await freshPage(browser);
+  await page.goto('/#/account');
+  await page.getByTestId('tab-sign-up').click();
+  await page.getByTestId('username').fill(`e2e-gone-${Date.now().toString(36)}`);
+  await page.getByTestId('password').fill('una password lunga e mia');
+  await page.getByTestId('account-submit').click();
+  await expect(page.getByTestId('no-seals')).toBeVisible(ARGON);
+  const sealOne = async () => {
+    await page.locator('.brand').click();
+    await page.getByTestId('secret').fill(SECRET);
+    await page.getByTestId('seal').click();
+    await expect(page.getByTestId('saved-to-account')).toBeVisible(ARGON);
+    return page.getByTestId('secret-link').inputValue();
+  };
+
+  // Sent to the wrong chat, and opened there before the sender noticed.
+  const link = await sealOne();
+  const stranger = await freshPage(browser);
+  await stranger.goto(link);
+  await stranger.getByTestId('reveal').click();
+  await expect(stranger.getByTestId('plaintext')).toHaveValue(SECRET);
+  await page.getByTestId('account-link').click();
+  await page.getByTestId('destroy-seal').click();
+  await expect(page.getByTestId('already-gone')).toHaveText(catalogs.it.alreadyGone);
+  await expect(page.getByTestId('no-seals')).toBeVisible();
+
+  // Nobody opened this one, but the list cannot be saved: the row stays, and is pressed again.
+  await sealOne();
+  await page.getByTestId('account-link').click();
+  await expect(page.getByTestId('destroy-seal')).toBeVisible();
+  const keyring = '**/api/account/keyring';
+  await page.route(keyring, (route) => (route.request().method() === 'GET' ? route.continue() : route.abort()));
+  await page.getByTestId('destroy-seal').click();
+  await expect(page.getByRole('alert')).toHaveText(catalogs.it.errNetwork);
+  await expect(page.getByTestId('revoked')).toHaveText(catalogs.it.revoked);
+  await page.unroute(keyring);
+  await page.getByTestId('destroy-seal').dblclick();
+  await expect(page.getByTestId('no-seals')).toBeVisible();
+  await expect(page.getByTestId('revoked')).toBeVisible();
+  await expect(page.getByTestId('already-gone')).toHaveCount(0);
 });
 
 test('account: signing out everywhere ends every device, and the next login shows the device pass', async ({ browser, request }) => {

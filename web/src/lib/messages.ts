@@ -67,6 +67,23 @@ export function answerMessage(error: RelayError, earlierSendBrokeOff: boolean): 
   return relayMessage(error);
 }
 
+/**
+ * A secret that burned as it was fetched is now only in this page. Can another
+ * try here still open it? Then the page must not be closed.
+ */
+export function anotherTryMayOpen(error: SealErrorCode | RelayError, withPassphrase: boolean): boolean {
+  switch (error) {
+    case 'NotAuthentic':
+      return withPassphrase;
+    case 'UnexpectedSender':
+    case 'PassphraseExpectationMismatch':
+    case 'NotFound':
+      return false;
+    default:
+      return true;
+  }
+}
+
 export function accountMessage(error: AccountError): string {
   switch (error) {
     case 'NotAuthentic':
