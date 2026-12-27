@@ -1,6 +1,10 @@
+import { execFile } from 'node:child_process';
 import { readdirSync, readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { DatabaseSync } from 'node:sqlite';
+import { promisify } from 'node:util';
 import { type APIRequestContext, type Browser, type Page, type Request } from '@playwright/test';
 import { expect, test } from './fixtures';
 import { catalogs } from '../src/lib/i18n';
@@ -227,6 +231,56 @@ test('a record nobody can read fails one cron run, where the owner sees it, and 
   expect(inStore(next)).toBe(false);
   expect(inStore(damaged)).toBe(true);
   expect(await cron(request)).toBe(200);
+});
+
+test('the operator destroys a reported secret by its id alone', async ({ page, browser }) => {
+  test.skip(!process.env.SIGYLO_E2E_STATE, 'needs scripts/e2e.sh');
+  const other = await sealSecret(page, { retention: 'expiry' });
+  // Cloudflare's own way to list and delete the bucket's objects, over the local bucket.
+  const r2 = `${process.env.SIGYLO_E2E_STATE}/v3/r2/miniflare-R2BucketObject`;
+  const file = readdirSync(r2).find((name) => name.endsWith('.sqlite') && name !== 'metadata.sqlite');
+  const bucket = new DatabaseSync(`${r2}/${file}`);
+  const cloudflare = createServer((asked, reply) => {
+    const { pathname } = new URL(asked.url!, 'http://localhost');
+    const objects = '/accounts/me/r2/buckets/sigylo-chunks/objects';
+    const allowed = asked.headers.authorization === 'Bearer token' && asked.headers['cf-r2-jurisdiction'] === 'eu';
+    if (allowed && asked.method === 'GET' && pathname === objects) {
+      const result = bucket.prepare('SELECT key, etag FROM _mf_objects').all();
+      reply.end(JSON.stringify({ success: true, result, result_info: { is_truncated: false } }));
+    } else if (allowed && asked.method === 'DELETE' && pathname.startsWith(`${objects}/`)) {
+      bucket.prepare('DELETE FROM _mf_objects WHERE key = ?').run(pathname.slice(objects.length + 1));
+      reply.end('{"success":true}');
+    } else reply.writeHead(403).end();
+  });
+  await new Promise<void>((listening) => cloudflare.listen(0, '127.0.0.1', listening));
+  const { port } = cloudflare.address() as AddressInfo;
+  const destroy = (id: string) =>
+    promisify(execFile)(
+      'python3',
+      ['-I', '../scripts/destroy-reported.py', id, '--relay', new URL(page.url()).origin, '--cloudflare', `http://127.0.0.1:${port}`],
+      { env: { ...process.env, CLOUDFLARE_ACCOUNT_ID: 'me', CLOUDFLARE_API_TOKEN: 'token' } },
+    );
+  try {
+    const kept = await sealFile(page, { retention: 'expiry' });
+    const [id, key] = new URL(kept.link).hash.split('/').slice(2);
+    // The key is refused, wherever it comes from.
+    await expect(destroy(`${id}/${key}`)).rejects.toThrow(/what follows them is the key/);
+    expect((await destroy(id!)).stdout).toContain('deleted 4 of 4 objects');
+    const reader = await freshPage(browser);
+    await reader.goto(kept.link);
+    await reader.getByTestId('reveal').click();
+    await expect(reader.getByTestId('open-error')).toBeVisible();
+    await reader.goto('/');
+    await reader.goto(other.link);
+    await reader.getByTestId('reveal').click();
+    await expect(reader.getByTestId('plaintext')).toHaveValue(SECRET);
+    // A read-once one goes by being opened.
+    const once = await sealSecret(page);
+    expect((await destroy(new URL(once.link).hash.split('/')[2]!)).stdout).toContain('gone');
+  } finally {
+    cloudflare.close();
+    bucket.close();
+  }
 });
 
 test('the API answers no other method, no page elsewhere, and nothing that could be framed', async ({ request }) => {

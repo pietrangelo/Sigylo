@@ -6,7 +6,7 @@ The digital seal for your secrets. Write a password, choose whether it is destro
 
 Production: **https://sigylo.net**.
 
-Specification, architecture and development rules: [CLAUDE.md](CLAUDE.md).
+What it does not protect from: [known limits](docs/known-limits.md). Found a weakness? [SECURITY.md](SECURITY.md).
 
 ## How it works
 
@@ -15,6 +15,8 @@ Specification, architecture and development rules: [CLAUDE.md](CLAUDE.md).
 - **Files up to 10 MiB:** a manifest sealed like any secret carries the file key; the file travels in 1 MiB chunks authenticated with their position and total count, and a read-once file goes, chunk by chunk, only to whoever opened it. Chunks live on Cloudflare R2 (EU) under random names.
 - **Blind relay:** a Rust Cloudflare Worker keeps opaque envelopes: the ledger lives in a Durable Object in the EU, the envelopes on R2. Atomic burn-after-reading, expiry from 5 minutes to 7 days, revocation by the sender.
 - **Optional accounts:** OPAQUE login (the password never leaves the device). Accounts, sealed keyrings and sessions live in a Durable Object of their own in the EU; logins in progress and attempt counters only in its memory. No database: everything runs on Cloudflare.
+
+All this holds as long as the page you receive is the published one. If you do not want to depend on the hosting, use the installable app, which does not download its page.
 
 ![Sigylo system and application architecture](docs/architecture.svg)
 

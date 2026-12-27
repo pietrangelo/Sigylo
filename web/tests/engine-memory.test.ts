@@ -26,7 +26,12 @@ function deadStack(): number {
   return stack.reduce((count, byte) => count + (byte === 0 ? 0 : 1), 0);
 }
 
-function leftIn(needle: Uint8Array): boolean {
+/**
+ * Whether the secret's last bytes are anywhere in memory. Its last, not all of
+ * it: the allocator writes over the start of a block as soon as it is freed.
+ */
+function leftIn(secretBytes: Uint8Array): boolean {
+  const needle = secretBytes.subarray(-16);
   const heap = new Uint8Array(memory.buffer);
   // Jump between occurrences of the first byte: the heap grows to tens of MiB with files.
   for (let i = heap.indexOf(needle[0]!); i !== -1 && i <= heap.length - needle.length; i = heap.indexOf(needle[0]!, i + 1)) {

@@ -12,9 +12,50 @@ granted to use them as trademarks: a modified version must be distributed
 under another name.
 
 This product bundles third-party software, each under its own licence:
-the RustCrypto crates (MIT or Apache-2.0), wasm-bindgen (MIT or
-Apache-2.0), workers-rs (Apache-2.0), Svelte (MIT) and, in the app,
-Tauri (MIT or Apache-2.0).
-Their licence texts and copyright notices ship with their source
-packages, pinned in Cargo.lock, app/Cargo.lock and
-web/package-lock.json.
+the RustCrypto crates (MIT or Apache-2.0), opaque-ke (MIT or Apache-2.0),
+wasm-bindgen (MIT or Apache-2.0), workers-rs (Apache-2.0), Svelte (MIT), the
+dalek crates and subtle (BSD-3-Clause, below) and, in the app, Tauri (MIT or
+Apache-2.0) with its dependencies. Every package and its exact version is in
+Cargo.lock, app/Cargo.lock and web/package-lock.json, and each ships its
+licence text and copyright notice with its source. This lists them all:
+
+    cargo metadata --format-version 1 | jq -r '.packages[] | "\(.name) \(.license)"'
+
+curve25519-dalek, x25519-dalek, ed25519-dalek and subtle:
+
+Copyright (c) 2016-2021 isis agora lovecruft. All rights reserved.
+Copyright (c) 2016-2021 Henry de Valence. All rights reserved.
+Copyright (c) 2025-2026 The Beneficial AI Foundation. All rights reserved.
+Copyright (c) 2012 The Go Authors. All rights reserved.
+Copyright (c) 2017-2021 isis agora lovecruft. All rights reserved.
+Copyright (c) 2019-2021 DebugSteven. All rights reserved.
+Copyright (c) 2017-2019 isis agora lovecruft. All rights reserved.
+Copyright (c) 2016-2017 Isis Agora Lovecruft, Henry de Valence. All rights reserved.
+Copyright (c) 2016-2024 Isis Agora Lovecruft. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+1. Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright
+notice, this list of conditions and the following disclaimer in the
+documentation and/or other materials provided with the distribution.
+
+3. Neither the name of the copyright holder nor the names of its
+contributors may be used to endorse or promote products derived from
+this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS
+IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED
+TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A
+PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED
+TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
+LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
+NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
