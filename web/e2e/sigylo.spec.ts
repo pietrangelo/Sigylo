@@ -710,7 +710,7 @@ test.describe('adversary', () => {
 
   test('a link whose # became %23 is explained, not opened', async ({ page }) => {
     const { link } = await sealSecret(page, { retention: 'expiry' });
-    const damaged = link.replace('#', '%23');
+    const damaged = link.replaceAll('#', '%23');
     const calls: string[] = [];
     page.on('request', (r) => calls.push(new URL(r.url()).pathname));
     const answer = await page.goto(damaged);
