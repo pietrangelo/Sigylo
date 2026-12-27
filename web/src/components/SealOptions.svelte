@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import { t } from '../lib/i18n';
   import type { Retention } from '../lib/relay';
 
@@ -8,7 +9,8 @@
     passphrase = $bindable(''),
   }: { retention?: Retention; lifetime?: number; passphrase?: string } = $props();
 
-  let withPassphrase = $state(false);
+  // The form comes back after a tab change with its passphrase: so must the tick.
+  let withPassphrase = $state(untrack(() => passphrase !== ''));
   const lifetimes = [
     { seconds: 300, label: t.life5m },
     { seconds: 3600, label: t.life1h },
@@ -48,7 +50,8 @@
     <span>{t.addPassphrase}</span>
   </label>
   {#if withPassphrase}
-    <input type="password" autocomplete="new-password" aria-label={t.passphrase} bind:value={passphrase} data-testid="passphrase" />
+    <!-- Not type="password": the browser would save it as the account's password. -->
+    <input type="text" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" required aria-label={t.passphrase} bind:value={passphrase} data-testid="passphrase" />
     <p class="muted small hint">{t.passphraseHint}</p>
   {/if}
 </div>

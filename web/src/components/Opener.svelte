@@ -7,7 +7,7 @@
   import { bytesText, engine, errorCode, loadEngine, passphraseBytes } from '../lib/crypto';
   import { downloadChunks, saveFile } from '../lib/files';
   import { t } from '../lib/i18n';
-  import { formatSize, relayMessage, sealMessage } from '../lib/messages';
+  import { anotherTryMayOpen, formatSize, relayMessage, sealMessage } from '../lib/messages';
   import { dropKeyFromAddress } from '../lib/links';
   import { Relay, type Opened } from '../lib/relay';
   import { relayFetch } from '../lib/platform';
@@ -29,6 +29,8 @@
   let opened: Opened | null = null;
   const chunks: Uint8Array[] = [];
   let burned = $state(false);
+  // Burned, not open yet, and another try can still open it: this page holds the only copy.
+  let onlyCopyHere = $state(false);
   let askedForPassphrase = $state(false);
   const needsPassphrase = $derived(expectsPassphrase || askedForPassphrase);
   let passphrase = $state('');
@@ -51,9 +53,11 @@
     // The relay's count is only a hint; the sealed manifest decides.
     if (opened?.chunks !== expected) throw new Error('NotAuthentic');
     downloading = true;
+    onlyCopyHere = burned;
     const result = await downloadChunks(relay, id, expected, opened.claim, chunks);
     if (!result.ok) {
       error = result.error === 'NotFound' ? t.errFileIncomplete : relayMessage(result.error);
+      onlyCopyHere = burned && anotherTryMayOpen(result.error, needsPassphrase);
       return true;
     }
     file = { name, size, contents: engine.openFile(manifest, result.value) };
@@ -77,6 +81,7 @@
         burned = result.value.burned;
         if (engine.envelopeNeedsPassphrase(opened.envelope) && passphrase === '') {
           askedForPassphrase = true;
+          onlyCopyHere = burned;
           return;
         }
       }
@@ -103,7 +108,9 @@
       // The key has done its job: drop it from the address bar and history entry.
       dropKeyFromAddress();
     } catch (e) {
-      error = sealMessage(errorCode(e));
+      const code = errorCode(e);
+      error = sealMessage(code);
+      onlyCopyHere = burned && anotherTryMayOpen(code, needsPassphrase);
     } finally {
       busy = false;
       downloading = false;
@@ -155,10 +162,12 @@
     <h2>{mode === 'inbox' ? t.inboxTitle : t.revealTitle}</h2>
     <p class="muted">{t.revealIntro}</p>
     <form class="stack" onsubmit={open}>
+      {#if onlyCopyHere}<p class="notice" role="status" data-testid="only-copy">{t.onlyCopyHere}</p>{/if}
       {#if needsPassphrase}
         <div>
           <label for="open-passphrase">{t.needPassphrase}</label>
-          <input id="open-passphrase" type="password" autocomplete="off" bind:value={passphrase} required data-testid="open-passphrase" />
+          <!-- Not type="password": the browser would save it as the account's password. -->
+          <input id="open-passphrase" type="text" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" bind:value={passphrase} required data-testid="open-passphrase" />
         </div>
       {/if}
       {#if error}<p class="error" role="alert" data-testid="open-error">{error}</p>{/if}

@@ -30,7 +30,7 @@
   let passphrase = $state('');
   let busy = $state(false);
   let error = $state('');
-  let sent: { link: string; revoke: string; expires: number; saved: boolean | null } | null = $state(null);
+  let sent: { link: string; withPass: boolean; revoke: string; expires: number; saved: boolean | null } | null = $state(null);
   let requested: { request: string; inbox: string; expires: number } | null = $state(null);
   let expectedCode = $state('');
 
@@ -80,6 +80,7 @@
       const done = async () => {
         sent = {
           link: secretLink(linkOrigin, receipt.id, key, withPass),
+          withPass,
           revoke: revokeLink(linkOrigin, receipt.id, token),
           expires: receipt.expiresAt,
           saved: null,
@@ -200,6 +201,7 @@
   {#if tab === 'send' && sent}
     <div class="stack" data-testid="sent">
       <LinkBox label={t.shareThis} value={sent.link} testid="secret-link" />
+      <p class="small" data-testid="opens-with">{sent.withPass ? t.opensWithPassphrase : t.opensWithLink}</p>
       <p class="muted small">{t.expiresAt} {formatExpiry(sent.expires)}</p>
       <LinkBox label={t.keepRevoke} value={sent.revoke} testid="revoke-link" />
       {#if sent.saved === true}<p class="success small" data-testid="saved-to-account">{t.savedToAccount}</p>{/if}
