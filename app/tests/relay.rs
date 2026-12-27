@@ -6,6 +6,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use sigylo_app::relay::{
     Call, Failure, MAX_BODY_LEN, MAX_CHUNK_LEN, MAX_REPLY_LEN, Method, PRODUCTION, Refusal, Relay,
 };
+use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
@@ -241,6 +242,56 @@ async fn an_unreachable_relay_is_a_network_failure() {
     drop(listener);
     let result = Relay::new(&base, false).send(&call("POST", "/requests", Some("{}")).unwrap()).await;
     assert_eq!(result.unwrap_err(), Failure::Network);
+}
+/// Sends `pieces` of a reply, each after `pause`.
+async fn slow_server(pause: Duration, pieces: Vec<Vec<u8>>) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}/api", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut buf = [0u8; 64 * 1024];
+        let _ = socket.read(&mut buf).await.unwrap();
+        for piece in pieces {
+            tokio::time::sleep(pause).await;
+            if socket.write_all(&piece).await.is_err() {
+                return;
+            }
+        }
+        // Then silent, with the connection still open.
+        std::future::pending::<()>().await;
+    });
+    base
+}
+
+const WAIT: Duration = Duration::from_millis(200);
+
+/// The old limit, 30 s from the first byte sent, cut off a 1 MiB chunk on any
+/// line slower than about 280 kbit/s.
+#[tokio::test]
+async fn a_large_body_has_time_to_go_up() {
+    let base = slow_server(WAIT * 2, vec![http("201 Created", "", "{}").into_bytes()]).await;
+    let four_kib = chunk_body(&[7; 4096]);
+    let call = call("POST", &format!("/secrets/{ID}/chunks/0"), Some(&four_kib)).unwrap();
+    assert_eq!(Relay::new(&base, false).waiting(WAIT).send(&call).await.unwrap().status, 201);
+}
+
+#[tokio::test]
+async fn a_slow_reply_arrives_whole() {
+    let reply = http("200 OK", "", "{}").into_bytes();
+    let base = slow_server(WAIT / 2, reply.chunks(20).map(<[u8]>::to_vec).collect()).await;
+    let call = call("GET", &format!("/requests/{ID}"), None).unwrap();
+    // More than WAIT in all, never more between two pieces of the body.
+    assert!(Relay::new(&base, false).waiting(WAIT * 3).send(&call).await.is_ok());
+}
+
+#[tokio::test]
+async fn a_relay_that_never_answers_is_a_network_failure() {
+    let call = call("GET", &format!("/requests/{ID}"), None).unwrap();
+    let silent = slow_server(WAIT * 10, vec![b"late".to_vec()]).await;
+    assert_eq!(Relay::new(&silent, false).waiting(WAIT).send(&call).await, Err(Failure::Network));
+    let half = b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{".to_vec();
+    let stops = slow_server(Duration::ZERO, vec![half]).await;
+    assert_eq!(Relay::new(&stops, false).waiting(WAIT).send(&call).await, Err(Failure::Network));
 }
 
 mod adversary {

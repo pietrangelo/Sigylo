@@ -10,7 +10,7 @@
   import { signedIn } from './lib/session.svelte';
   import Me from './components/Me.svelte';
   import PasteLink from './components/PasteLink.svelte';
-  import { isApp, openLegal } from './lib/platform';
+  import { appVersion, isApp, openPage } from './lib/platform';
 
   let route: Route = $state(parseFragment(location.hash));
 
@@ -69,8 +69,9 @@
     <!-- A new tab, so a secret link open in this one keeps its fragment; in the app, the system browser. -->
     <nav>
       {#if isApp}
-        <button class="link" onclick={() => openLegal('terms')}>{t.termsLink}</button>
-        <button class="link" onclick={() => openLegal('privacy')}>{t.privacyLink}</button>
+        <button class="link" onclick={() => openPage('terms')}>{t.termsLink}</button>
+        <button class="link" onclick={() => openPage('privacy')}>{t.privacyLink}</button>
+        <button class="link" onclick={() => openPage('releases')} data-testid="app-version">{t.appVersion} {appVersion} · {t.newVersions}</button>
         <!-- The sender identity lives in the app's own storage, so its code is shown here,
              in place: never from a page whose secret leaving would lose. -->
         {#if !leavingLoses(route)}<a href="#/me" data-testid="me-link">{t.myCodeLink}</a>{/if}

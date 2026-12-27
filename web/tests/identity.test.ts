@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { encode } from '../src/lib/base64url';
-import { IDENTITY_KEY, loadOrCreateSeed, type SeedStore } from '../src/lib/identity';
+import { IDENTITY_KEY, loadOrCreateSeed, replaceSeed, type SeedStore } from '../src/lib/identity';
 
 class MemoryStore implements SeedStore {
   items = new Map<string, string>();
@@ -28,7 +28,24 @@ describe('sender identity', () => {
     expect(loadOrCreateSeed(null, fresh)).toHaveLength(32);
   });
 
+  it('is replaced for good when asked', () => {
+    const store = new MemoryStore();
+    const old = loadOrCreateSeed(store, fresh);
+    const replaced = replaceSeed(store, fresh);
+    expect(replaced).not.toEqual(old);
+    expect(loadOrCreateSeed(store, fresh)).toEqual(replaced);
+  });
+
   describe('adversary', () => {
+    it('never shows a replaced code while the old one still signs', () => {
+      const store = new MemoryStore();
+      const old = loadOrCreateSeed(store, fresh);
+      store.setItem = () => {
+        throw new Error('QuotaExceededError');
+      };
+      expect(replaceSeed(store, fresh)).toEqual(old);
+    });
+
     it('replaces a corrupted or truncated stored seed instead of using it', () => {
       for (const junk of ['', 'not base64url!', encode(new Uint8Array(31)), encode(new Uint8Array(33))]) {
         const store = new MemoryStore();

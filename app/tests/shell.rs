@@ -2,10 +2,29 @@
 //! shell opens in the system browser, and the security configuration.
 
 use sigylo_app::{
-    legal,
+    downloads::{folder, free_path},
     navigation::{allows, is_app_download},
+    pages,
 };
+use std::path::PathBuf;
 use url::Url;
+
+/// A folder of its own for a test, removed at the end.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("sigylo-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
 
 fn json(path: &str) -> serde_json::Value {
     let dir = env!("CARGO_MANIFEST_DIR");
@@ -47,9 +66,46 @@ fn files_the_page_saves_go_to_the_downloads() {
 }
 
 #[test]
-fn legal_pages_open_on_the_public_site() {
-    assert_eq!(legal::page_url("terms"), Some("https://sigylo.net/#/terms"));
-    assert_eq!(legal::page_url("privacy"), Some("https://sigylo.net/#/privacy"));
+fn a_file_is_saved_where_downloads_go() {
+    let (set, home) = (PathBuf::from("/data/downloads"), PathBuf::from("/home/me"));
+    assert_eq!(folder(Some(set.clone()), Some(home.clone())), Some(set));
+    assert_eq!(folder(None, Some(home)), Some(PathBuf::from("/home/me/Downloads")));
+    assert_eq!(folder(None, None), None, "never wherever the app was started from");
+}
+
+#[test]
+fn a_taken_name_gets_a_number() {
+    let dir = Scratch::new("taken");
+    let wanted = dir.0.join("report.final.pdf");
+    assert_eq!(free_path(&wanted), wanted);
+    std::fs::write(&wanted, "mine").unwrap();
+    assert_eq!(free_path(&wanted), dir.0.join("report.final (1).pdf"));
+    std::fs::write(dir.0.join("report.final (1).pdf"), "mine").unwrap();
+    assert_eq!(free_path(&wanted), dir.0.join("report.final (2).pdf"));
+    std::fs::write(dir.0.join("README"), "mine").unwrap();
+    assert_eq!(free_path(&dir.0.join("README")), dir.0.join("README (1)"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_storage_is_for_its_owner_alone() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = Scratch::new("storage");
+    let mode = |path: &std::path::Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    let new = dir.0.join("share/net.sigylo.app");
+    sigylo_app::storage::make_private(&new).unwrap();
+    assert_eq!(mode(&new), 0o700);
+    // A version before this one left it open.
+    std::fs::set_permissions(&new, std::fs::Permissions::from_mode(0o755)).unwrap();
+    sigylo_app::storage::make_private(&new).unwrap();
+    assert_eq!(mode(&new), 0o700);
+}
+
+#[test]
+fn the_shell_opens_its_pages_on_the_public_sites() {
+    assert_eq!(pages::page_url("terms"), Some("https://sigylo.net/#/terms"));
+    assert_eq!(pages::page_url("privacy"), Some("https://sigylo.net/#/privacy"));
+    assert_eq!(pages::page_url("releases"), Some("https://github.com/pietrangelo/Sigylo/releases"));
 }
 
 #[test]
@@ -138,10 +194,20 @@ mod adversary {
         }
     }
 
+    /// Saving through a link to a missing file would create that file.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_nowhere_is_a_taken_name() {
+        let dir = Scratch::new("link");
+        let wanted = dir.0.join("notes.txt");
+        std::os::unix::fs::symlink(dir.0.join("elsewhere"), &wanted).unwrap();
+        assert_eq!(free_path(&wanted), dir.0.join("notes (1).txt"));
+    }
+
     #[test]
     fn the_shell_opens_no_other_page() {
         for page in ["", "Terms", "terms ", "https://evil.example", "../terms", "privacy/"] {
-            assert_eq!(legal::page_url(page), None, "{page:?}");
+            assert_eq!(pages::page_url(page), None, "{page:?}");
         }
     }
 
@@ -155,6 +221,8 @@ mod adversary {
             let expected: &[&str] = match *name {
                 "connect-src" => &["'self'", "ipc:", "http://ipc.localhost"],
                 "script-src" => &["'self'", "'wasm-unsafe-eval'"],
+                "require-trusted-types-for" => &["'script'"],
+                "trusted-types" => &["svelte-trusted-html"],
                 "default-src" | "base-uri" | "form-action" => &["'none'"],
                 _ => &["'self'"],
             };
@@ -172,7 +240,7 @@ mod adversary {
         assert!(conf["app"]["security"].get("assetProtocol").is_none());
         let capability = json("capabilities/main.json");
         assert_eq!(capability["windows"], serde_json::json!(["main"]));
-        assert_eq!(capability["permissions"], serde_json::json!(["allow-relay", "allow-open-legal"]));
+        assert_eq!(capability["permissions"], serde_json::json!(["allow-relay", "allow-open-page"]));
         assert!(capability.get("remote").is_none(), "no remote origin may call the shell");
     }
 

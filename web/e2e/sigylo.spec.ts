@@ -366,6 +366,19 @@ test('a request can wait for one expected sender, and only that sender', async (
   await expect(recipient.getByTestId('signed')).toContainText(catalogs.it.expectedSenderOk);
 });
 
+test('a sender code can be replaced by a new one, for good', async ({ browser }) => {
+  const page = await freshPage(browser);
+  const code = await senderCodeOf(page);
+  await page.getByTestId('replace-code').click();
+  await expect(page.getByTestId('sender-code'), 'nothing changes before the warning is accepted').toHaveText(code);
+  await page.getByTestId('confirm-replace-code').click();
+  await expect(page.getByTestId('sender-code')).not.toHaveText(code);
+  await expect(page.getByTestId('sender-code')).toHaveText(SENDER_CODE);
+  const replaced = (await page.getByTestId('sender-code').textContent())!;
+  await page.reload();
+  await expect(page.getByTestId('sender-code')).toHaveText(replaced);
+});
+
 test.describe('adversary', () => {
   test('an answer from anyone but the expected sender is refused unread, even bypassing the page', async ({ page, browser }) => {
     const alice = await freshPage(browser);

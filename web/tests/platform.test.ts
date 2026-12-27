@@ -2,6 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { appCsp } from '../vite-plugin-app';
 import { ipcFetch, WEB_ORIGIN, type Invoke } from '../src/lib/platform';
 
+// The id by which the shell knows a call Tauri repeats: 16 random bytes.
+const ID = /^[A-Za-z0-9_-]{22}$/;
+
 type Call = { cmd: string; args: Record<string, unknown> };
 
 function recording(reply: unknown, calls: Call[] = []): Invoke {
@@ -21,7 +24,7 @@ describe('platform', () => {
       const calls: Call[] = [];
       const fetch = ipcFetch(recording({ status: 201, body: '{"id":"x"}' }, calls));
       const response = await fetch('/api/secrets', { method: 'POST', body: '{"payload":"AQI"}' });
-      expect(calls).toEqual([{ cmd: 'relay', args: { method: 'POST', path: '/secrets', body: '{"payload":"AQI"}' } }]);
+      expect(calls).toEqual([{ cmd: 'relay', args: { id: expect.stringMatching(ID), method: 'POST', path: '/secrets', body: '{"payload":"AQI"}' } }]);
       expect(response.status).toBe(201);
       expect(await response.json()).toEqual({ id: 'x' });
     });
@@ -30,13 +33,21 @@ describe('platform', () => {
       const calls: Call[] = [];
       const token = 'AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8';
       await ipcFetch(recording({ status: 200, body: '{}' }, calls))('/api/account/keyring', { method: 'GET', headers: { Authorization: `Bearer ${token}` } });
-      expect(calls[0]!.args).toEqual({ method: 'GET', path: '/account/keyring', body: null, session: token });
+      expect(calls[0]!.args).toEqual({ id: expect.stringMatching(ID), method: 'GET', path: '/account/keyring', body: null, session: token });
+    });
+
+    it('gives every call its own id', async () => {
+      const calls: Call[] = [];
+      const fetch = ipcFetch(recording({ status: 200, body: '{}' }, calls));
+      await fetch('/api/requests/abc', { method: 'GET' });
+      await fetch('/api/requests/abc', { method: 'GET' });
+      expect(calls[0]!.args['id']).not.toBe(calls[1]!.args['id']);
     });
 
     it('sends no body when there is none', async () => {
       const calls: Call[] = [];
       await ipcFetch(recording({ status: 200, body: '{}' }, calls))('/api/requests/abc', { method: 'GET' });
-      expect(calls[0]!.args).toEqual({ method: 'GET', path: '/requests/abc', body: null });
+      expect(calls[0]!.args).toEqual({ id: expect.stringMatching(ID), method: 'GET', path: '/requests/abc', body: null });
     });
 
     it('keeps error statuses so the relay client can read the code', async () => {
@@ -49,7 +60,7 @@ describe('platform', () => {
       const calls: Call[] = [];
       const chunk = new Uint8Array([0, 1, 2, 250, 251, 255]);
       const response = await ipcFetch(recording({ status: 201, body: '{}' }, calls))('/api/secrets/abc/chunks/3', { method: 'POST', body: chunk });
-      expect(calls).toEqual([{ cmd: 'relay', args: { method: 'POST', path: '/secrets/abc/chunks/3', body: 'AAEC-vv_' } }]);
+      expect(calls).toEqual([{ cmd: 'relay', args: { id: expect.stringMatching(ID), method: 'POST', path: '/secrets/abc/chunks/3', body: 'AAEC-vv_' } }]);
       expect(response.status).toBe(201);
     });
 

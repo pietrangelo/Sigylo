@@ -5,12 +5,12 @@
   // without asking the relay again. A file's chunks are kept as they arrive
   // for the same reason: a burning chunk comes only once.
   import { bytesText, engine, errorCode, loadEngine, passphraseBytes } from '../lib/crypto';
-  import { downloadChunks, saveFile } from '../lib/files';
+  import { downloadChunks } from '../lib/files';
   import { t } from '../lib/i18n';
   import { anotherTryMayOpen, formatSize, relayMessage, sealMessage } from '../lib/messages';
   import { dropKeyFromAddress } from '../lib/links';
   import { Relay, type Opened } from '../lib/relay';
-  import { relayFetch } from '../lib/platform';
+  import { relayFetch, saveOpened } from '../lib/platform';
 
   let {
     mode,
@@ -42,6 +42,14 @@
   // Inbox only: the verified sender code, or null for an unsigned answer.
   let senderCode: string | null = $state(null);
   let visible = $state(true);
+  // In the app: whether the last save worked. A browser never tells.
+  let saved: boolean | null = $state(null);
+
+  async function save() {
+    if (file === null) return;
+    saved = null;
+    saved = await saveOpened(file.name, file.contents);
+  }
 
   /** The file a manifest stands for, once every chunk is in. */
   async function openFile(manifest: Uint8Array): Promise<boolean> {
@@ -136,7 +144,8 @@
       <p class="notice" data-testid="unsigned">{t.unsigned}</p>
     {/if}
     <p class="file"><strong data-testid="file-name">{file.name}</strong> <span class="muted">{formatSize(file.size)}</span></p>
-    <button class="primary" onclick={() => file && saveFile(file.name, file.contents)} data-testid="save-file">{t.saveFile}</button>
+    <button class="primary" onclick={save} data-testid="save-file">{t.saveFile}</button>
+    {#if saved !== null}<p class={saved ? 'success' : 'error'} role="status" data-testid="saved">{saved ? t.fileSaved : t.fileNotSaved}</p>{/if}
   {:else if plaintext !== null}
     <h2>{mode === 'inbox' ? t.inboxTitle : t.revealTitle}</h2>
     <p class={burned ? 'notice' : 'success'} data-testid="retention-note">{burned ? t.burned : t.readableUntil}</p>

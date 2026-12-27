@@ -12,6 +12,7 @@ use std::time::Duration;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::Serialize;
+use tokio::time::timeout;
 
 /// The relay the app talks to.
 pub const PRODUCTION: &str = "https://sigylo.net/api";
@@ -24,6 +25,14 @@ pub const MAX_REPLY_LEN: usize = 128 * 1024;
 
 /// Largest sealed chunk of a file: 1 MiB plus its tag, as the relay stores it.
 pub const MAX_CHUNK_LEN: usize = 1024 * 1024 + 16;
+
+/// How long the relay may take: to start its reply once the call is up, and
+/// between two pieces of the reply. No limit on the whole: a burned chunk on
+/// a slow line must arrive whole.
+const REPLY_WAIT: Duration = Duration::from_secs(30);
+
+/// The slowest line a body goes up on, in bytes per second (64 kbit/s).
+const SLOWEST_LINE: u64 = 8 * 1024;
 
 /// Length of a 16-byte id in base64url without padding.
 const ID_LEN: usize = 22;
@@ -77,6 +86,16 @@ enum Body {
     Chunk(Vec<u8>),
 }
 
+impl Body {
+    fn len(&self) -> usize {
+        match self {
+            Self::None => 0,
+            Self::Json(json) => json.len(),
+            Self::Chunk(bytes) => bytes.len(),
+        }
+    }
+}
+
 /// The body each route takes.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Shape {
@@ -95,7 +114,7 @@ fn is_base64url(text: &str, len: usize) -> bool {
     text.len() == len && text.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-fn is_id(segment: &str) -> bool {
+pub fn is_id(segment: &str) -> bool {
     is_base64url(segment, ID_LEN)
 }
 
@@ -207,6 +226,7 @@ pub struct Reply {
 pub struct Relay {
     base: String,
     client: reqwest::Client,
+    wait: Duration,
 }
 
 impl Relay {
@@ -222,12 +242,15 @@ impl Relay {
             .redirect(reqwest::redirect::Policy::none())
             .referer(false)
             .connect_timeout(Duration::from_secs(10))
-            // Idle, not total: a burned chunk on a slow line must arrive whole.
-            .read_timeout(Duration::from_secs(30))
             .user_agent(concat!("Sigylo-App/", env!("CARGO_PKG_VERSION")))
             .build()
             .expect("the HTTP client configuration is static");
-        Self { base: base.to_string(), client }
+        Self { base: base.to_string(), client, wait: REPLY_WAIT }
+    }
+
+    /// The same relay, waiting `wait` for its replies.
+    pub fn waiting(self, wait: Duration) -> Self {
+        Self { wait, ..self }
     }
 
     pub async fn send(&self, call: &Call) -> Result<Reply, Failure> {
@@ -246,14 +269,19 @@ impl Relay {
         if let Some(session) = &call.session {
             request = request.bearer_auth(session);
         }
-        let mut response = request.send().await.map_err(|_| Failure::Network)?;
+        // The wait starts with the upload, so it leaves the body time to go up.
+        let upload = Duration::from_millis(call.body.len() as u64 * 1000 / SLOWEST_LINE);
+        let sent = timeout(self.wait + upload, request.send()).await;
+        let mut response = sent.map_err(|_| Failure::Network)?.map_err(|_| Failure::Network)?;
         let limit = if call.binary_reply { MAX_CHUNK_LEN } else { MAX_REPLY_LEN };
         if response.content_length().is_some_and(|n| n > limit as u64) {
             return Err(Failure::ReplyTooLarge);
         }
         let status = response.status().as_u16();
         let mut bytes = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(|_| Failure::Network)? {
+        while let Some(chunk) =
+            timeout(self.wait, response.chunk()).await.map_err(|_| Failure::Network)?.map_err(|_| Failure::Network)?
+        {
             if bytes.len() + chunk.len() > limit {
                 return Err(Failure::ReplyTooLarge);
             }

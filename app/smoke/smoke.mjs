@@ -3,14 +3,18 @@
 // has no network and no Tauri API beyond its two commands, and the webview
 // never leaves the bundle. Nothing here talks to the production relay.
 //
-//   node app/smoke/smoke.mjs <app binary> <downloads dir>   (tauri-driver on :4444)
+//   node app/smoke/smoke.mjs <app binary> <downloads dir> <data dir>   (tauri-driver on :4444)
 
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync, symlinkSync } from 'node:fs';
+import { createServer } from 'node:net';
 import { join } from 'node:path';
 
 const DRIVER = 'http://127.0.0.1:4444';
 // The downloads folder app-smoke.sh gives the app.
 const DOWNLOADS = process.argv[3];
+// Where the webview keeps the app's storage, the sender identity included.
+const DATA = join(process.argv[4], 'net.sigylo.app');
+const VERSION = JSON.parse(readFileSync(new URL('../tauri.conf.json', import.meta.url), 'utf8')).version;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function wd(method, path, body) {
@@ -48,9 +52,21 @@ try {
     await runAsync('fetch("https://example.com/", { cache: "no-store" }).then(() => done("reached"), () => done("blocked"))'),
     'blocked',
   );
+  // The content policy says nothing about a preconnect: the webview itself must have no way out.
+  let connections = 0;
+  const outside = createServer((socket) => {
+    connections++;
+    socket.destroy();
+  });
+  await new Promise((resolve) => outside.listen(0, '127.0.0.1', resolve));
+  await run(`const link = document.createElement("link"); link.rel = "preconnect"; link.href = "http://127.0.0.1:${outside.address().port}"; document.head.append(link);`);
+  await sleep(1500);
+  outside.close();
+  check('not even by connecting ahead of a request', connections, 0);
+  check('no other user of the computer can read the storage', (statSync(DATA).mode & 0o777).toString(8), '700');
   check(
     'the relay command refuses calls outside the API',
-    await runAsync('window.__TAURI_INTERNALS__.invoke("relay", { method: "GET", path: "/admin", body: null }).then(() => done("sent"), (e) => done(String(e)))'),
+    await runAsync('window.__TAURI_INTERNALS__.invoke("relay", { id: "AAECAwQFBgcICQoLDA0ODw", method: "GET", path: "/admin", body: null }).then(() => done("sent"), (e) => done(String(e)))'),
     'UnknownRoute',
   );
   check(
@@ -59,10 +75,11 @@ try {
     'refused',
   );
   check(
-    'the shell opens no page but the legal ones',
-    await runAsync('window.__TAURI_INTERNALS__.invoke("open_legal", { page: "https://example.com/" }).then(() => done("opened"), (e) => done(String(e)))'),
+    'the shell opens no page but its own few',
+    await runAsync('window.__TAURI_INTERNALS__.invoke("open_page", { page: "https://example.com/" }).then(() => done("opened"), (e) => done(String(e)))'),
     'UnknownPage',
   );
+  check('shows which version it is', await run('return document.querySelector("[data-testid=app-version]").textContent'), (text) => text.includes(VERSION));
   await run(`const input = document.querySelector("#paste"); input.value = "https://evil.example/#/s/AAECAwQFBgcICQoLDA0ODw/AAECAwQFBgcICQoLDA0ODwABAgMEBQYHCAkKCwwNDg8"; input.dispatchEvent(new Event("input", { bubbles: true })); document.querySelector("[data-testid=paste-link] button").click();`);
   await sleep(300);
   check('a pasted foreign link is refused', await run('return !!document.querySelector("[data-testid=paste-link] [role=alert]")'), true);
@@ -75,10 +92,17 @@ try {
   check('without its key ever entering the address', await url(), (u) => inBundle(u) && new URL(u).hash === '');
   // Saving an opened file: the page hands the webview an octet-stream blob,
   // exactly as files.ts saveFile does, and it must land in the downloads.
-  await run(`const url = URL.createObjectURL(new Blob([new TextEncoder().encode("sealed bytes")], { type: "application/octet-stream" })); const a = document.createElement("a"); a.href = url; a.download = "smoke-check.bin"; a.rel = "noopener"; document.body.append(a); a.click(); a.remove();`);
-  const saved = join(DOWNLOADS, 'smoke-check.bin');
-  for (let i = 0; i < 50 && !existsSync(saved); i++) await sleep(200);
-  check('a saved file lands in the downloads', existsSync(saved) && readFileSync(saved, 'utf8'), 'sealed bytes');
+  const save = (name) =>
+    runAsync(`addEventListener("sigylo:saved", (e) => done(e.detail), { once: true }); setTimeout(() => done("never told"), 10000); const url = URL.createObjectURL(new Blob([new TextEncoder().encode("sealed bytes")], { type: "application/octet-stream" })); const a = document.createElement("a"); a.href = url; a.download = "${name}"; a.rel = "noopener"; document.body.append(a); a.click(); a.remove();`);
+  const contents = (name) => existsSync(join(DOWNLOADS, name)) && readFileSync(join(DOWNLOADS, name), 'utf8');
+  check('the page is told that a file was saved', await save('smoke-check.bin'), true);
+  check('a saved file lands in the downloads', contents('smoke-check.bin'), 'sealed bytes');
+  // A link to a file that does not exist yet is a taken name, not a free one.
+  const elsewhere = join(DOWNLOADS, 'config', 'elsewhere');
+  symlinkSync(elsewhere, join(DOWNLOADS, 'linked.txt'));
+  check('a file named like a link is saved too', await save('linked.txt'), true);
+  check('under another name', contents('linked (1).txt'), 'sealed bytes');
+  check('and nothing is written where the link points', existsSync(elsewhere), false);
   check('and the page stays where it was', await url(), inBundle);
   await run('location.href = "https://example.com/"');
   await sleep(1500);

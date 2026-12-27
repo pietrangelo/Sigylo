@@ -6,6 +6,7 @@
 // cross into the shell and back in base64url; everything else is JSON text.
 
 import { decode, encode } from './base64url';
+import { saveFile } from './files';
 
 /** The public site: links made in the app must open for anyone in a browser. */
 export const WEB_ORIGIN = 'https://sigylo.net';
@@ -24,7 +25,10 @@ export function ipcFetch(invoke: Invoke): Fetch {
     if (raw === null || typeof raw === 'string') body = raw;
     else if (raw instanceof Uint8Array) body = encode(raw);
     else throw new TypeError('relay bodies are JSON text or a sealed chunk');
-    const args: Record<string, unknown> = { method: init.method ?? 'GET', path: input.slice(API.length - 1), body };
+    // Tauri repeats a call whose reply it lost: by this id the shell knows it, and
+    // answers with the first reply instead of burning a secret twice.
+    const id = encode(crypto.getRandomValues(new Uint8Array(16)));
+    const args: Record<string, unknown> = { id, method: init.method ?? 'GET', path: input.slice(API.length - 1), body };
     const authorization = new Headers(init.headers).get('Authorization');
     if (authorization !== null) {
       // The shell checks the token itself; anything but our own bearer scheme is a bug.
@@ -62,7 +66,22 @@ export const linkOrigin: string = isApp || typeof location === 'undefined' ? WEB
 /** The transport of the relay client, or undefined for the browser's own fetch. */
 export const relayFetch: Fetch | undefined = isApp ? ipcFetch(shellInvoke()) : undefined;
 
-/** In the app the terms and the privacy notice open on the site, in the system browser. */
-export function openLegal(page: 'terms' | 'privacy'): Promise<unknown> {
-  return shellInvoke()('open_legal', { page });
+/** The version of the app; empty on the site. */
+export const appVersion: string = import.meta.env.APP_VERSION ?? '';
+
+/** In the app these pages open on the web, in the system browser. */
+export function openPage(page: 'terms' | 'privacy' | 'releases'): Promise<unknown> {
+  return shellInvoke()('open_page', { page });
+}
+
+/**
+ * Saves an opened file. The app's shell tells whether it is in the downloads
+ * folder; a browser never tells the page, and shows the download itself: null.
+ */
+export function saveOpened(name: string, contents: Uint8Array): Promise<boolean | null> {
+  const told = isApp
+    ? new Promise<boolean>((resolve) => addEventListener('sigylo:saved', (event) => resolve((event as CustomEvent).detail === true), { once: true }))
+    : Promise.resolve(null);
+  saveFile(name, contents);
+  return told;
 }

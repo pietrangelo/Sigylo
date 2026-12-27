@@ -31,6 +31,17 @@ export function loadOrCreateSeed(store: SeedStore | null, create: () => Uint8Arr
   return seed;
 }
 
+/** Puts a new identity in place of the kept one, for good, and gives back the one now kept. */
+export function replaceSeed(store: SeedStore | null, create: () => Uint8Array): Uint8Array {
+  const seed = create();
+  try {
+    store?.setItem(IDENTITY_KEY, encode(seed));
+  } catch {
+    // Storage refused: what it holds, if anything, is still the identity.
+  }
+  return loadOrCreateSeed(store, () => seed);
+}
+
 export function browserStore(): SeedStore | null {
   try {
     return globalThis.localStorage ?? null;

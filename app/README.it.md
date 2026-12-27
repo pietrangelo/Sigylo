@@ -6,10 +6,27 @@ La stessa interfaccia di sigylo.net e lo stesso motore Rust/Wasm, ma installati 
 
 ## Cosa può fare la pagina
 
-- **Niente rete:** la CSP della pagina permette solo il bundle dell'app (`'self'`) e l'IPC di Tauri. `fetch` verso qualunque indirizzo fallisce.
-- **Due comandi soltanto** (`capabilities/main.json`, dichiarati in `build.rs`): `relay`, che accetta solo le chiamate dell'API del relay (segreti, file, richieste e account; il token di sessione solo dove serve, come `Authorization: Bearer`) e le manda solo a `https://sigylo.net/api` (niente redirect, niente cookie, corpo massimo 100 KiB, risposta massima 128 KiB; i blocchi dei file, in base64url, fino a 1 MiB + 16 byte), e `open_legal`, che apre nel browser di sistema solo i termini o l'informativa. Nessun permesso di Tauri o dei plugin è concesso alla pagina, e `window.__TAURI__` non esiste.
+- **Niente rete:** la CSP della pagina permette solo il bundle dell'app (`'self'`) e l'IPC di Tauri. `fetch` verso qualunque indirizzo fallisce. La CSP non copre una connessione aperta prima di una richiesta (`rel=preconnect`): su Linux la webview ha anche un proxy che non esiste, quindi non esce nemmeno quella. Su Windows e macOS non è chiusa: potrebbe usarla solo uno script già in esecuzione nella pagina.
+- **Due comandi soltanto** (`capabilities/main.json`, dichiarati in `build.rs`): `relay`, che accetta solo le chiamate dell'API del relay (segreti, file, richieste e account; il token di sessione solo dove serve, come `Authorization: Bearer`) e le manda solo a `https://sigylo.net/api` (niente redirect, niente cookie, corpo massimo 100 KiB, risposta massima 128 KiB; i blocchi dei file, in base64url, fino a 1 MiB + 16 byte). Ogni chiamata porta un id casuale: quando Tauri ripete una chiamata di cui la pagina ha perso la risposta, l'app restituisce la prima risposta invece di chiedere al relay di bruciare il segreto due volte. L'altro comando è `open_page`, che apre nel browser di sistema solo i termini, l'informativa o le versioni pubblicate dell'app. Nessun permesso di Tauri o dei plugin è concesso alla pagina, e `window.__TAURI__` non esiste.
 - **Niente navigazione:** la webview non lascia mai il bundle (`src/navigation.rs`).
-- **Niente aggiornamenti automatici:** il codice cambia solo installando una nuova versione.
+- **I file salvati** vanno nella cartella dei download, mai sopra un file già presente e mai attraverso un collegamento; la pagina dice se il file è stato salvato.
+- **Nessun aggiornamento da sola:** il codice cambia solo installando una nuova versione. L'app mostra la sua versione e apre le [versioni pubblicate](https://github.com/pietrangelo/Sigylo/releases), dove si annunciano le correzioni. Il Microsoft Store aggiorna da sé la propria copia.
+
+## Cosa resta sul dispositivo
+
+L'app conserva la chiave che firma le tue risposte (da cui nasce il tuo codice mittente), i pass del dispositivo per il tuo account e l'ultima versione vista del suo elenco. Stanno nella memoria della webview, in chiaro, come quella del browser: chi può leggere i tuoi file può leggerli.
+
+| Sistema | Cartella |
+| --- | --- |
+| Linux | `~/.local/share/net.sigylo.app` (la apre solo il suo proprietario) |
+| macOS | `~/Library/WebKit/net.sigylo.app` |
+| Windows | `%LOCALAPPDATA%\net.sigylo.app` (nella versione dello Store sta dentro il pacchetto e si elimina con lui) |
+
+Tranne che nella versione dello Store, disinstallare lascia la cartella: elimina anche quella prima di cedere il computer. «Il mio codice mittente» permette di sostituire il codice con uno nuovo.
+
+## Come l'app raggiunge il relay
+
+Le chiamate le fa il guscio Rust, non la webview: TLS con rustls e con le autorità di certificazione incluse nell'app. Non usa quelle del sistema: un proxy aziendale che apre il traffico TLS non funziona, e un cambio di autorità richiede una nuova versione. Un proxy si prende solo dall'ambiente (`HTTPS_PROXY`), non dalle impostazioni di sistema. Lo scambio di chiavi di questo TLS non è post-quantum; i segreti al suo interno sono comunque sigillati in modo post-quantum.
 
 ## Comandi
 
