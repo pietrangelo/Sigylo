@@ -206,3 +206,17 @@ label {
   letter-spacing: 0.08em;
   overflow-wrap: anywhere;
 }
+
+/* Groups the fields of a form so they can be locked together while it works. */
+fieldset.lock {
+  border: 0;
+  margin-inline: 0;
+  margin-bottom: 0;
+  padding: 0;
+  min-width: 0;
+}
+
+/* A short code beside other text. */
+.mono {
+  font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+}

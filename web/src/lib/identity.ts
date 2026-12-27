@@ -31,6 +31,15 @@ export function loadOrCreateSeed(store: SeedStore | null, create: () => Uint8Arr
   return seed;
 }
 
+/** Whether the identity will still be here the next time. */
+export function isKept(store: SeedStore | null, seed: Uint8Array): boolean {
+  try {
+    return store?.getItem(IDENTITY_KEY) === encode(seed);
+  } catch {
+    return false;
+  }
+}
+
 /** Puts a new identity in place of the kept one, for good, and gives back the one now kept. */
 export function replaceSeed(store: SeedStore | null, create: () => Uint8Array): Uint8Array {
   const seed = create();

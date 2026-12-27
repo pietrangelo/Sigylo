@@ -1,10 +1,10 @@
 <script lang="ts">
-  import { Accounts } from '../lib/account';
+  import { Accounts, type Session } from '../lib/account';
   import { engine, loadEngine } from '../lib/crypto';
   import { decodeExact } from '../lib/base64url';
   import { destroySecret } from '../lib/destroy';
   import { t } from '../lib/i18n';
-  import { removeSeal, type Seal } from '../lib/keyring';
+  import { removeSeal, sealCode, type Seal } from '../lib/keyring';
   import { accountMessage, formatExpiry, relayMessage } from '../lib/messages';
   import { relayFetch } from '../lib/platform';
   import { Relay } from '../lib/relay';
@@ -19,7 +19,9 @@
   let busy = $state(false);
   let error = $state('');
   let notice = $state('');
-  let seals: Seal[] = $state([]);
+  // Null until the list is really read: an unknown list is not an empty one.
+  let seals: Seal[] | null = $state(null);
+  let now = $state(0);
   let confirmingClose = $state(false);
   // What became of the last seal destroyed from the list.
   let destroyed: 'Destroyed' | 'AlreadyGone' | null = $state(null);
@@ -27,6 +29,9 @@
   const session = $derived(signedIn.session);
 
   $effect(() => {
+    // The next person to sign in here must not see, or destroy, these.
+    seals = null;
+    confirmingClose = false;
     if (session !== null) void refresh();
   });
 
@@ -34,12 +39,21 @@
     const live = currentSession();
     if (live === null) return;
     const result = await accounts.keyring(live);
-    if (result.ok) {
-      const now = Math.floor(Date.now() / 1000);
-      seals = result.value.data.seals.filter((s) => s.expires > now);
-    } else {
-      fail(result.error);
-    }
+    if (live !== signedIn.session) return;
+    if (result.ok) list(result.value.data.seals);
+    else fail(result.error);
+  }
+
+  function list(read: Seal[]) {
+    now = Math.floor(Date.now() / 1000);
+    seals = read;
+  }
+
+  /** The session to act with, or null after saying that it ended: silence would look like success. */
+  function live(): Session | null {
+    const session = currentSession();
+    if (session === null) error = t.errNothingDone;
+    return session;
   }
 
   function fail(code: Parameters<typeof accountMessage>[0]) {
@@ -60,6 +74,8 @@
         destroyed = null;
         signedIn.session = result.value;
         username = '';
+        // Over as it starts: this device's clock is hours ahead.
+        if (currentSession() === null) error = t.errClock;
       } else {
         fail(result.error);
       }
@@ -77,12 +93,8 @@
     if (busy) return;
     destroyed = null;
     error = '';
-    const live = currentSession();
-    if (live === null) {
-      // Nothing was destroyed: silence would look like success.
-      fail('Unauthorized');
-      return;
-    }
+    const mine = live();
+    if (mine === null) return;
     const id = decodeExact(seal.id, 16);
     const token = decodeExact(seal.token, 32);
     if (id === null || token === null) return;
@@ -94,8 +106,9 @@
         return;
       }
       destroyed = result;
-      const updated = await accounts.update(live, (k) => removeSeal(k, seal.id));
-      if (updated.ok) seals = updated.value.seals;
+      const updated = await accounts.update(mine, (k) => removeSeal(k, seal.id));
+      if (mine !== signedIn.session) return;
+      if (updated.ok) list(updated.value.seals);
       else fail(updated.error);
     } finally {
       busy = false;
@@ -103,21 +116,23 @@
   }
 
   async function signOut() {
-    const live = signedIn.session;
+    const mine = signedIn.session;
     signedIn.session = null;
-    seals = [];
-    if (live !== null) await accounts.signOut(live);
+    error = '';
+    notice = '';
+    if (mine === null) return;
+    const result = await accounts.signOut(mine);
+    if (!result.ok && result.error !== 'Unauthorized' && signedIn.session === null) error = t.signOutUnheard;
   }
 
   async function signOutEverywhere() {
-    const live = currentSession();
-    if (live === null) return;
+    const mine = live();
+    if (mine === null) return;
     busy = true;
-    const result = await accounts.signOutEverywhere(live);
+    const result = await accounts.signOutEverywhere(mine);
     busy = false;
     if (result.ok) {
       signedIn.session = null;
-      seals = [];
       notice = t.signedOutEverywhere;
     } else {
       fail(result.error);
@@ -125,15 +140,14 @@
   }
 
   async function close() {
-    const live = currentSession();
-    if (live === null) return;
+    const mine = live();
+    if (mine === null) return;
     busy = true;
-    const result = await accounts.close(live);
+    const result = await accounts.close(mine);
     busy = false;
     confirmingClose = false;
     if (result.ok) {
       signedIn.session = null;
-      seals = [];
       notice = t.closed;
     } else {
       fail(result.error);
@@ -169,13 +183,15 @@
   {:else}
     <p data-testid="signed-in">{t.signedInAs} <strong>{session.username}</strong></p>
     <h3>{t.mySeals}</h3>
-    {#if seals.length === 0}
+    {#if seals === null}
+      {#if !error}<p class="muted" data-testid="loading-seals">{t.loadingSeals}</p>{/if}
+    {:else if seals.length === 0}
       <p class="muted" data-testid="no-seals">{t.noSeals}</p>
     {:else}
       <ul class="seals" data-testid="seals">
         {#each seals as seal (seal.id)}
           <li>
-            <span class="small">{t.sealedOn} {formatExpiry(seal.sealed)} · {t.expiresAt} {formatExpiry(seal.expires)}</span>
+            <span class="small"><span class="mono">{sealCode(seal.id)}</span> · {t.sealedOn} {formatExpiry(seal.sealed, 'medium')} · {seal.expires > now ? t.expiresAt : t.expiredAt} {formatExpiry(seal.expires)}</span>
             <button class="secondary" onclick={() => destroy(seal)} disabled={busy} data-testid="destroy-seal">{t.destroy}</button>
           </li>
         {/each}

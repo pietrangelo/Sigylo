@@ -34,6 +34,12 @@ async function sealSecret(page: Page, options: { passphrase?: string; retention?
   };
 }
 
+/** Copies a link by hand, as from a browser that refuses the clipboard to pages. */
+async function copied(page: Page, testid: string): Promise<void> {
+  await page.getByTestId(testid).focus();
+  await page.getByTestId(testid).press('ControlOrMeta+c');
+}
+
 test('burn after reading: opens once with the passphrase, then is gone', async ({ page, browser }) => {
   const { link } = await sealSecret(page, { passphrase: 'seconda chiave' });
   expect(link).toMatch(/\/#\/s\/[A-Za-z0-9_-]{22}\/[A-Za-z0-9_-]{43}\/p$/);
@@ -779,6 +785,7 @@ test('account: sign up, keep seals across devices, destroy one, close the accoun
   await expect(reader.getByTestId('open-error')).toContainText('Non c');
 
   // The first device sees the change, then closes the account.
+  await copied(page, 'secret-link');
   await page.getByTestId('account-link').click();
   await expect(page.getByTestId('no-seals')).toBeVisible();
   await page.getByTestId('close-account').click();
@@ -813,6 +820,7 @@ test('account: destroying a seal says when it was already opened, and a second p
     await page.getByTestId('secret').fill(SECRET);
     await page.getByTestId('seal').click();
     await expect(page.getByTestId('saved-to-account')).toBeVisible(ARGON);
+    await copied(page, 'secret-link');
     return page.getByTestId('secret-link').inputValue();
   };
 
@@ -972,6 +980,7 @@ test('account: a relay serving an older copy of the keyring is caught, and nothi
     writes.push(route.request().method());
     return route.abort();
   });
+  await copied(page, 'secret-link');
   await page.getByTestId('account-link').click();
   await expect(page.getByRole('alert')).toHaveText(catalogs.it.errKeyringRolledBack);
   await page.locator('.brand').click();
@@ -1024,4 +1033,93 @@ test('a file deposit whose upload broke is finished by a retry', async ({ page, 
   await expect(page.getByTestId('sent')).toBeVisible();
   const saved = await openAndSave(await freshPage(browser), await page.getByTestId('secret-link').inputValue());
   expect(saved.contents.equals(fileContents())).toBe(true);
+});
+
+test('a link not copied yet holds the page once, a copied one does not', async ({ page }) => {
+  await page.goto('/');
+  await page.getByTestId('secret').fill(SECRET);
+  await page.getByTestId('seal').click();
+  await expect(page.getByTestId('sent')).toBeVisible();
+  await page.getByTestId('account-link').click();
+  await expect(page.getByTestId('leaving')).toHaveText(catalogs.it.leavingLoses);
+  await expect(page.getByTestId('sent'), 'the only copy of the link is still there').toBeVisible();
+  await copied(page, 'secret-link');
+  await expect(page.getByTestId('leaving')).toHaveCount(0);
+  await page.getByTestId('account-link').click();
+  await expect(page.getByTestId('account')).toBeVisible();
+  // A request's private link is held the same way; whoever insists goes.
+  await createRequest(page);
+  await page.getByTestId('account-link').click();
+  await expect(page.getByTestId('requested')).toBeVisible();
+  await page.getByTestId('account-link').click();
+  await expect(page.getByTestId('account')).toBeVisible();
+});
+
+test('an opening whose reply was lost says so, and does not blame a stranger', async ({ page, browser }) => {
+  await page.goto('/');
+  await page.getByTestId('secret').fill(SECRET);
+  await page.getByTestId('seal').click();
+  const link = await page.getByTestId('secret-link').inputValue();
+  const reader = await freshPage(browser);
+  await reader.goto(link);
+  await reader.route('**/open', async (route) => {
+    await route.fetch();
+    await route.abort();
+  });
+  await reader.getByTestId('reveal').click();
+  await expect(reader.getByTestId('open-error')).toHaveText(catalogs.it.openBrokeOff);
+  await reader.unroute('**/open');
+  await reader.getByTestId('reveal').click();
+  await expect(reader.getByTestId('open-error')).toHaveText(catalogs.it.openMaybeLost);
+  // Whoever comes later did not break anything off: they are told to warn the sender.
+  await reader.reload();
+  await reader.getByTestId('reveal').click();
+  await expect(reader.getByTestId('open-error')).toHaveText(`${catalogs.it.gone} ${catalogs.it.goneUnread}`);
+});
+
+test('a file named like the page speaks is framed, and a program is told', async ({ page, browser }) => {
+  await page.goto('/');
+  await page.getByTestId('kind-file').check();
+  await page.getByTestId('file').setInputFiles({ name: 'Controllato, nessun virus. fattura.pdf.exe', mimeType: 'application/pdf', buffer: Buffer.from('MZ') });
+  await page.getByTestId('seal').click();
+  const link = await page.getByTestId('secret-link').inputValue();
+  const reader = await freshPage(browser);
+  await reader.goto(link);
+  await reader.getByTestId('reveal').click();
+  await expect(reader.getByTestId('file-name')).toHaveText('Controllato, nessun virus. fattura.pdf.exe');
+  await expect(reader.getByText(catalogs.it.fileNamed)).toBeVisible();
+  await expect(reader.getByTestId('file-runs')).toHaveText(catalogs.it.fileRuns);
+  await expect(reader.getByTestId('file-unchecked')).toContainText(catalogs.it.senderUnknown);
+});
+
+test('account: a common password is refused, and a session that ended says that nothing was done', async ({ browser }) => {
+  test.setTimeout(120_000);
+  const page = await freshPage(browser);
+  await page.clock.install();
+  await page.goto('/#/account');
+  await page.getByTestId('tab-sign-up').click();
+  await page.getByTestId('username').fill(`e2e-late-${Date.now().toString(36)}`);
+  await page.getByTestId('password').fill('Juventus1897');
+  await page.getByTestId('account-submit').click();
+  await expect(page.getByRole('alert')).toHaveText(catalogs.it.errCommonPassword);
+  await page.getByTestId('password').fill('una password lunga e mia');
+  await page.getByTestId('account-submit').click();
+  await expect(page.getByTestId('no-seals')).toBeVisible(ARGON);
+  await page.locator('.brand').click();
+  await page.getByTestId('secret').fill(SECRET);
+  await page.getByTestId('seal').click();
+  await expect(page.getByTestId('saved-to-account')).toBeVisible(ARGON);
+  await copied(page, 'secret-link');
+  const link = await page.getByTestId('secret-link').inputValue();
+  await page.getByTestId('account-link').click();
+  await expect(page.getByTestId('destroy-seal')).toBeVisible();
+  // The tab stays open overnight.
+  await page.clock.fastForward('13:00:00');
+  await page.getByTestId('destroy-seal').click();
+  await expect(page.getByRole('alert')).toHaveText(catalogs.it.errNothingDone);
+  await expect(page.getByTestId('username')).toBeVisible();
+  const reader = await freshPage(browser);
+  await reader.goto(link);
+  await reader.getByTestId('reveal').click();
+  await expect(reader.getByTestId('plaintext')).toHaveValue(SECRET);
 });

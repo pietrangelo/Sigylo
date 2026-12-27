@@ -4,11 +4,14 @@
   // may burn it, so it stays in memory: a mistyped passphrase can be retried
   // without asking the relay again. A file's chunks are kept as they arrive
   // for the same reason: a burning chunk comes only once.
+  import { untrack } from 'svelte';
   import { bytesText, engine, errorCode, loadEngine, passphraseBytes } from '../lib/crypto';
-  import { downloadChunks } from '../lib/files';
+  import { downloadChunks, mayRun } from '../lib/files';
+  import { copyText } from '../lib/copy';
   import { t } from '../lib/i18n';
-  import { anotherTryMayOpen, formatSize, relayMessage, sealMessage } from '../lib/messages';
+  import { anotherTryMayOpen, formatSize, mayHaveArrived, openMessage, relayMessage, sealMessage } from '../lib/messages';
   import { dropKeyFromAddress } from '../lib/links';
+  import { onlyHere, settled } from '../lib/page.svelte';
   import { Relay, type Opened } from '../lib/relay';
   import { relayFetch, saveOpened } from '../lib/platform';
 
@@ -31,8 +34,7 @@
   let burned = $state(false);
   // Burned, not open yet, and another try can still open it: this page holds the only copy.
   let onlyCopyHere = $state(false);
-  let askedForPassphrase = $state(false);
-  const needsPassphrase = $derived(expectsPassphrase || askedForPassphrase);
+  let needsPassphrase = $state(untrack(() => expectsPassphrase));
   let passphrase = $state('');
   let busy = $state(false);
   let downloading = $state(false);
@@ -44,11 +46,21 @@
   let visible = $state(true);
   // In the app: whether the last save worked. A browser never tells.
   let saved: boolean | null = $state(null);
+  let savedOnce = $state(false);
+  let copied: boolean | null = $state(null);
+  // A try broke off before the relay's reply: "nothing here" next may be its doing.
+  let brokeOff = false;
+
+  $effect(() => {
+    onlyHere.held = onlyCopyHere || (burned && file !== null && !savedOnce);
+    return () => (onlyHere.held = false);
+  });
 
   async function save() {
     if (file === null) return;
     saved = null;
     saved = await saveOpened(file.name, file.contents);
+    savedOnce ||= saved !== false;
   }
 
   /** The file a manifest stands for, once every chunk is in. */
@@ -82,18 +94,21 @@
       if (opened === null) {
         const result = await relay.open(id);
         if (!result.ok) {
-          error = result.error === 'NotFound' && mode === 'inbox' ? t.inboxEmpty : relayMessage(result.error);
+          error = openMessage(result.error, mode === 'inbox', brokeOff);
+          // The relay may have burned it with only its reply lost.
+          brokeOff ||= mayHaveArrived(result.error);
           return;
         }
         opened = result.value;
         burned = result.value.burned;
-        if (engine.envelopeNeedsPassphrase(opened.envelope) && passphrase === '') {
-          askedForPassphrase = true;
+        // The sealed data says it, not the link: a stray or missing `/p` changes nothing.
+        needsPassphrase = engine.envelopeNeedsPassphrase(opened.envelope);
+        if (needsPassphrase && passphrase === '') {
           onlyCopyHere = burned;
           return;
         }
       }
-      const pass = passphraseBytes(passphrase);
+      const pass = passphraseBytes(needsPassphrase ? passphrase : '');
       const envelope = opened.envelope;
       let bytes: Uint8Array;
       if (mode === 'link') {
@@ -119,6 +134,8 @@
       const code = errorCode(e);
       error = sealMessage(code);
       onlyCopyHere = burned && anotherTryMayOpen(code, needsPassphrase);
+      // A damaged piece of a file still on the relay: fetch all of them again.
+      if (!burned) chunks.length = 0;
     } finally {
       busy = false;
       downloading = false;
@@ -126,7 +143,7 @@
   }
 
   async function copy() {
-    if (plaintext !== null) await navigator.clipboard.writeText(plaintext);
+    if (plaintext !== null) copied = await copyText(plaintext);
   }
 </script>
 
@@ -143,7 +160,10 @@
     {:else if mode === 'inbox'}
       <p class="notice" data-testid="unsigned">{t.unsigned}</p>
     {/if}
-    <p class="file"><strong data-testid="file-name">{file.name}</strong> <span class="muted">{formatSize(file.size)}</span></p>
+    <!-- The name is the sealer's word, not the page's: framed, and kept from reordering the text around it. -->
+    <p class="file"><span class="muted small">{t.fileNamed}</span><br /><bdi class="name" data-testid="file-name">{file.name}</bdi> <span class="muted">{formatSize(file.size)}</span></p>
+    {#if mayRun(file.name)}<p class="notice" data-testid="file-runs">{t.fileRuns}</p>{/if}
+    <p class="muted small" data-testid="file-unchecked">{t.fileUnchecked}{#if mode === 'link'}{' '}{t.senderUnknown}{/if}</p>
     <button class="primary" onclick={save} data-testid="save-file">{t.saveFile}</button>
     {#if saved !== null}<p class={saved ? 'success' : 'error'} role="status" data-testid="saved">{saved ? t.fileSaved : t.fileNotSaved}</p>{/if}
   {:else if plaintext !== null}
@@ -167,6 +187,8 @@
       <button class="primary" onclick={copy}>{t.copy}</button>
       <button class="secondary" onclick={() => (visible = !visible)}>{visible ? t.hide : t.show}</button>
     </div>
+    {#if copied !== null}<p class={copied ? 'success' : 'error'} role="status" data-testid="copied">{copied ? t.copied : t.notCopied}</p>{/if}
+    {#if mode === 'link'}<p class="muted small" data-testid="sender-unknown">{t.senderUnknown}</p>{/if}
   {:else}
     <h2>{mode === 'inbox' ? t.inboxTitle : t.revealTitle}</h2>
     <p class="muted">{t.revealIntro}</p>
@@ -180,7 +202,7 @@
         </div>
       {/if}
       {#if error}<p class="error" role="alert" data-testid="open-error">{error}</p>{/if}
-      <button class="primary" type="submit" disabled={busy} data-testid="reveal">{downloading ? t.downloading : busy ? t.opening : error ? t.retry : t.reveal}</button>
+      <button class="primary" type="submit" disabled={busy || !settled.yet} data-testid="reveal">{downloading ? t.downloading : busy ? t.opening : error ? t.retry : t.reveal}</button>
     </form>
   {/if}
 </section>
@@ -193,5 +215,13 @@
 
   .file {
     overflow-wrap: anywhere;
+  }
+
+  .name {
+    display: inline-block;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    padding: var(--s2) var(--s4);
+    font-weight: 600;
   }
 </style>

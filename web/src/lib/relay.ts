@@ -149,7 +149,8 @@ export class Relay {
     const init: RequestInit = { headers: { 'Content-Type': 'application/octet-stream' }, body: chunk as BodyInit };
     const response = await this.send('POST', `/secrets/${encode(id)}/chunks/${index}`, init);
     if (response === null) return { ok: false, error: 'Network' };
-    return response.ok ? { ok: true, value: true } : { ok: false, error: await Relay.failure(response) };
+    if (!response.ok) return { ok: false, error: await Relay.failure(response) };
+    return readDone(await response.json().catch(() => null)) ? { ok: true, value: true } : { ok: false, error: 'Unexpected' };
   }
 
   /** Fetches one sealed chunk; a burn-after-reading file needs the claim from `open`. */
@@ -163,7 +164,7 @@ export class Relay {
   }
 
   revoke(id: Uint8Array, token: Uint8Array): Promise<Result<true>> {
-    return this.call('POST', `/secrets/${encode(id)}/revoke`, { token: encode(token) }, () => true as const);
+    return this.call('POST', `/secrets/${encode(id)}/revoke`, { token: encode(token) }, readDone);
   }
 
   postRequest(publicKey: Uint8Array, lifetimeSeconds: number): Promise<Result<RequestReceipt>> {
@@ -193,7 +194,7 @@ export class Relay {
   }
 
   registerFinish(username: string, record: Uint8Array): Promise<Result<true>> {
-    return this.call('POST', '/account/register/finish', { username, record: encode(record) }, () => true as const);
+    return this.call('POST', '/account/register/finish', { username, record: encode(record) }, readDone);
   }
 
   /** `pass` is this device's pass from its last login to the account, if it kept one. */
@@ -221,12 +222,12 @@ export class Relay {
   }
 
   logout(session: Uint8Array): Promise<Result<true>> {
-    return this.call('POST', '/account/logout', undefined, () => true as const, session);
+    return this.call('POST', '/account/logout', undefined, readDone, session);
   }
 
   /** Ends every session of the account, on every device, this one included. */
   logoutEverywhere(session: Uint8Array): Promise<Result<true>> {
-    return this.call('POST', '/account/logout/everywhere', undefined, () => true as const, session);
+    return this.call('POST', '/account/logout/everywhere', undefined, readDone, session);
   }
 
   readKeyring(session: Uint8Array): Promise<Result<StoredKeyring>> {
@@ -248,8 +249,16 @@ export class Relay {
   }
 
   closeAccount(session: Uint8Array): Promise<Result<true>> {
-    return this.call('POST', '/account/close', undefined, () => true as const, session);
+    return this.call('POST', '/account/close', undefined, readDone, session);
   }
+}
+
+/**
+ * The relay's "done": a JSON object without an error. A page that a proxy puts
+ * in its place, 200 and all, is not one: a secret would look destroyed.
+ */
+function readDone(json: unknown): true | null {
+  return typeof json === 'object' && json !== null && !Array.isArray(json) && !('error' in json) ? true : null;
 }
 
 function field(json: unknown, name: string): Uint8Array | null {

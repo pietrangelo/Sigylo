@@ -20,7 +20,7 @@ export type Seal = { id: string; token: string; sealed: number; expires: number 
 /** `gen` counts the writes; a keyring sealed before generations existed reads as 0. */
 export type KeyringData = { v: 1; gen: number; seals: Seal[] };
 
-/** Oldest entries go first beyond this, so the sealed keyring stays well under 64 KiB. */
+/** Beyond this no seal is added, so the sealed keyring stays well under 64 KiB. */
 export const MAX_SEALS = 300;
 
 export const EMPTY: KeyringData = { v: 1, gen: 0, seals: [] };
@@ -60,10 +60,16 @@ export function serializeKeyring(keyring: KeyringData): string {
   return JSON.stringify({ v: 1, gen: keyring.gen, seals: keyring.seals });
 }
 
-/** Adds (or replaces) a seal, newest first, keeping at most MAX_SEALS. */
-export function addSeal(keyring: KeyringData, seal: Seal): KeyringData {
+/** Adds (or replaces) a seal, newest first. Null when full: dropping a live one in silence would lose the way to destroy it. */
+export function addSeal(keyring: KeyringData, seal: Seal): KeyringData | null {
   const others = keyring.seals.filter((s) => s.id !== seal.id);
-  return { ...keyring, seals: [seal, ...others].slice(0, MAX_SEALS) };
+  return others.length >= MAX_SEALS ? null : { ...keyring, seals: [seal, ...others] };
+}
+
+/** Tells apart seals made in the same minute: the first two bytes of the id. */
+export function sealCode(id: string): string {
+  const bytes = decodeExact(id, ID_LEN) ?? [];
+  return [...bytes.slice(0, 2)].map((b) => b.toString(16).padStart(2, '0')).join('').toUpperCase();
 }
 
 export function removeSeal(keyring: KeyringData, id: string): KeyringData {

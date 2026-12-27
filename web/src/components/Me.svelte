@@ -2,7 +2,7 @@
   // This browser's sender code, to hand over before a request is made for it.
   import { engine, loadEngine, randomBytes } from '../lib/crypto';
   import { t } from '../lib/i18n';
-  import { SEED_LEN, browserStore, loadOrCreateSeed, replaceSeed } from '../lib/identity';
+  import { SEED_LEN, browserStore, isKept, loadOrCreateSeed, replaceSeed } from '../lib/identity';
 
   const create = () => randomBytes(SEED_LEN);
   let seed = $state.raw(loadOrCreateSeed(browserStore(), create));
@@ -25,7 +25,11 @@
   <div class="sender">
     <p class="code" data-testid="sender-code">{code || '…'}</p>
   </div>
-  <p class="muted">{t.myCodeIntro}</p>
+  {#if isKept(browserStore(), seed)}
+    <p class="muted">{t.myCodeIntro}</p>
+  {:else}
+    <p class="notice" role="alert" data-testid="code-not-kept">{t.codeNotKept}</p>
+  {/if}
   {#if confirmingReplace}
     <p class="error">{t.replaceCodeWarning}</p>
     <button class="primary" onclick={replace} data-testid="confirm-replace-code">{t.replaceCodeConfirm}</button>

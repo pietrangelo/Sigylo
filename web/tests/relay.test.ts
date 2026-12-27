@@ -67,6 +67,19 @@ describe('relay client', () => {
     expect(lasting).toEqual({ ok: true, value: { envelope: Uint8Array.of(1, 2), burned: false, chunks: 4 } });
   });
 
+  it('takes for done only what the relay can have said', async () => {
+    const token = new Uint8Array(32);
+    expect(await fakeRelay(200, {}).revoke(id, token)).toEqual({ ok: true, value: true });
+    // A field added one day must not break an installed app.
+    expect(await fakeRelay(200, { at: 7 }).revoke(id, token)).toEqual({ ok: true, value: true });
+    const blocked = new Relay(async () => new Response('<h1>Blocked by your network</h1>', { status: 200 }));
+    for (const relay of [blocked, fakeRelay(200, null), fakeRelay(200, []), fakeRelay(200, 'ok'), fakeRelay(200, { error: 'NotFound' })]) {
+      expect(await relay.revoke(id, token)).toEqual({ ok: false, error: 'Unexpected' });
+      expect(await relay.putChunk(id, 0, Uint8Array.of(1))).toEqual({ ok: false, error: 'Unexpected' });
+      expect(await relay.closeAccount(token)).toEqual({ ok: false, error: 'Unexpected' });
+    }
+  });
+
   it('uploads a chunk as raw bytes and fetches one back with the claim', async () => {
     const calls: Call[] = [];
     const chunk = new Uint8Array(300).fill(7);

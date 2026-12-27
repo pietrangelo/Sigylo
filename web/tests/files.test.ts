@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { fileName, textBytes } from '../src/lib/crypto';
-import { downloadChunks, resumeUpload, startUpload } from '../src/lib/files';
+import { downloadChunks, resumeUpload, startUpload, mayRun } from '../src/lib/files';
 import { Relay, type RelayError } from '../src/lib/relay';
 import * as engine from '../src/lib/wasm/sigylo_wasm.js';
 
@@ -265,5 +265,12 @@ describe('fileName', () => {
 
   it('leaves anything that hides to the engine, which refuses it', () => {
     expect(fileName('invoice‮fdp.exe')).toBe('invoice‮fdp.exe');
+  });
+});
+
+describe('a file that may run a program', () => {
+  it('is told by what the system would do with it, not by how the name looks', () => {
+    for (const name of ['invoice.pdf.exe', 'Setup.MSI', 'photo.jpg.lnk', 'page.html', 'report.docm', 'run.sh', 'a.exe. ', 'x.mobileconfig']) expect(mayRun(name), name).toBe(true);
+    for (const name of ['invoice.pdf', 'photo.jpg', 'exe', 'notes.exe.txt', 'backup.zip', 'table.xlsx', 'recovery-codes']) expect(mayRun(name), name).toBe(false);
   });
 });

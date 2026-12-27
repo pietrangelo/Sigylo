@@ -257,6 +257,9 @@ describe('adversary: Wasm memory after use', () => {
       info?.free();
       manifest.fill(0);
       expect(leftIn(text(name)), `name after reading ${name}`).toBe(false);
+      // Nor the tail of a copy in capitals, made to look for the names of devices.
+      const capitals = name.split('.')[0]!.replace(/[a-z]/g, (c) => c.toUpperCase());
+      expect(leftIn(text(capitals).subarray(12)), `capitals after reading ${name}`).toBe(false);
     }
   });
 

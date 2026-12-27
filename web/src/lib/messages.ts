@@ -68,6 +68,19 @@ export function answerMessage(error: RelayError, earlierSendBrokeOff: boolean): 
 }
 
 /**
+ * Why a secret did not open. The relay may have burned it for a try whose
+ * reply was lost: gone right after that is most likely our own doing, not a
+ * stranger's.
+ */
+export function openMessage(error: RelayError, inbox: boolean, earlierTryBrokeOff: boolean): string {
+  if (error === 'NotFound') {
+    if (earlierTryBrokeOff) return t.openMaybeLost;
+    return inbox ? t.inboxEmpty : `${t.gone} ${t.goneUnread}`;
+  }
+  return mayHaveArrived(error) ? t.openBrokeOff : relayMessage(error);
+}
+
+/**
  * A secret that burned as it was fetched is now only in this page. Can another
  * try here still open it? Then the page must not be closed.
  */
@@ -94,6 +107,10 @@ export function accountMessage(error: AccountError): string {
       return t.errUsername;
     case 'InvalidPassword':
       return t.errPassword;
+    case 'CommonPassword':
+      return t.errCommonPassword;
+    case 'KeyringFull':
+      return t.notSaved;
     case 'Unauthorized':
       return t.errSessionEnded;
     case 'Throttled':
@@ -117,6 +134,6 @@ export function formatSize(bytes: number, locale = document.documentElement.lang
   return new Intl.NumberFormat(locale, { style: 'unit', unit, unitDisplay: 'short', maximumFractionDigits: 1 }).format(value);
 }
 
-export function formatExpiry(unixSeconds: number): string {
-  return new Date(unixSeconds * 1000).toLocaleString(document.documentElement.lang, { dateStyle: 'medium', timeStyle: 'short' });
+export function formatExpiry(unixSeconds: number, timeStyle: 'short' | 'medium' = 'short'): string {
+  return new Date(unixSeconds * 1000).toLocaleString(document.documentElement.lang, { dateStyle: 'medium', timeStyle });
 }

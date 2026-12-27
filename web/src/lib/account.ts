@@ -7,12 +7,14 @@ import { bytesText, textBytes } from './crypto';
 import { browserStore, type SeedStore } from './identity';
 import { EMPTY, parseKeyring, pruneExpired, raiseWatermark, readWatermark, serializeKeyring, watermarkSlot, type KeyringData } from './keyring';
 import { dropPass, loadPass, passSlot, savePass } from './passes';
+import { isCommonPassword } from './passwords';
+import { mayHaveArrived } from './messages';
 import { Relay, type RelayError } from './relay';
 
 /** What a signed-in tab holds, in memory only: a reload signs out. */
 export type Session = { username: string; token: Uint8Array; expiresAt: number; keyringKey: Uint8Array };
 
-export type AccountError = RelayError | 'InvalidPassword' | 'KeyringUnreadable' | 'KeyringRolledBack';
+export type AccountError = RelayError | 'InvalidPassword' | 'CommonPassword' | 'KeyringUnreadable' | 'KeyringRolledBack' | 'KeyringFull';
 
 export type Outcome<T> = { ok: true; value: T } | { ok: false; error: AccountError };
 
@@ -81,6 +83,8 @@ export class Accounts {
   /** Creates the account, then signs in (a second OPAQUE run gives the session). */
   async register(username: string, password: string): Promise<Outcome<Session>> {
     const name = normalizeUsername(username);
+    // Here and not on the relay, which never sees the password.
+    if (isCommonPassword(password, name)) return { ok: false, error: 'CommonPassword' };
     const registered = await exchange(
       () => this.engine.beginRegistration(passwordBytes(password)),
       async (request) => {
@@ -141,7 +145,7 @@ export class Accounts {
       if (data.gen < readWatermark(this.store, slot)) return { ok: false, error: 'KeyringRolledBack' };
       raiseWatermark(this.store, slot, data.gen);
     }
-    return { ok: true, value: { data, version: stored.value.version } };
+    return { ok: true, value: { data: pruneExpired(data, pruneBefore(session)), version: stored.value.version } };
   }
 
   /** This device's watermark slot for the account, or null where it cannot keep one. */
@@ -152,13 +156,15 @@ export class Accounts {
   /**
    * Applies `change` to the latest keyring and stores it. When another device
    * wrote in between, it reads again and re-applies the change, so neither
-   * device's change is lost. Every write bumps the sealed generation.
+   * device's change is lost. A change that returns null finds no room. Every write bumps the sealed generation.
    */
-  async update(session: Session, change: (keyring: KeyringData) => KeyringData): Promise<Outcome<KeyringData>> {
+  async update(session: Session, change: (keyring: KeyringData) => KeyringData | null): Promise<Outcome<KeyringData>> {
     for (let attempt = 0; attempt < 4; attempt++) {
       const current = await this.keyring(session);
       if (!current.ok) return current;
-      const next = { ...change(pruneExpired(current.value.data, pruneBefore(session))), gen: current.value.data.gen + 1 };
+      const changed = change(current.value.data);
+      if (changed === null) return { ok: false, error: 'KeyringFull' };
+      const next = { ...changed, gen: current.value.data.gen + 1 };
       const text = serializeKeyring(next);
       // A keyring the strict parser would refuse could never be read again, on any
       // device: refuse to store it, and keep the one already stored.
@@ -180,9 +186,19 @@ export class Accounts {
     return { ok: false, error: 'Conflict' };
   }
 
-  async signOut(session: Session): Promise<void> {
-    await this.relay.logout(session.token);
+  /**
+   * Wipes the session from this tab before asking the relay to end it, so a
+   * dead connection leaves nothing here. Not ok: the relay may not have heard,
+   * and the session then ends by itself within its 12 hours.
+   */
+  async signOut(session: Session): Promise<Outcome<true>> {
+    const token = session.token.slice();
     forget(session);
+    try {
+      return await this.relay.logout(token);
+    } finally {
+      token.fill(0);
+    }
   }
 
   /** Ends every session of the account, on every device: for a token that may have leaked. */
@@ -195,10 +211,9 @@ export class Accounts {
   /** Deletes the account and its keyring. Secrets already sent stay valid until they expire. */
   async close(session: Session): Promise<Outcome<true>> {
     const closed = await this.relay.closeAccount(session.token);
-    if (closed.ok) {
-      dropPass(this.store, await passSlot(session.username));
-      forget(session);
-    }
+    // With only the reply lost the account may be gone: its pass must not stay.
+    if (closed.ok || mayHaveArrived(closed.error)) dropPass(this.store, await passSlot(session.username));
+    if (closed.ok) forget(session);
     return closed;
   }
 }

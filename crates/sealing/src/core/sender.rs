@@ -8,6 +8,8 @@
 
 use core::fmt;
 
+use zeroize::{Zeroize, ZeroizeOnDrop};
+
 use super::SealError;
 
 /// Ed25519 public key length.
@@ -19,8 +21,9 @@ pub const MLDSA65_PUBLIC_LEN: usize = 1952;
 /// ML-DSA-65 signature length (FIPS 204).
 pub const MLDSA65_SIGNATURE_LEN: usize = 3309;
 
-/// A sender's hybrid verifying key: `pk_ed25519 || vk_mldsa65`.
-#[derive(Clone, PartialEq, Eq)]
+/// A sender's hybrid verifying key: `pk_ed25519 || vk_mldsa65`. Not a secret,
+/// but wiped with the signature it verifies.
+#[derive(Clone, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
 pub struct SenderPublicKey(Box<[u8; SenderPublicKey::LEN]>);
 
 impl SenderPublicKey {
@@ -51,8 +54,10 @@ impl fmt::Debug for SenderPublicKey {
 }
 
 /// A hybrid signature: `sig_ed25519 || sig_mldsa65`. It verifies only if
-/// both halves do, so it holds as long as either scheme is unbroken.
-#[derive(Clone, PartialEq, Eq)]
+/// both halves do, so it holds as long as either scheme is unbroken. It covers
+/// the plaintext, so whoever finds it can check a guess of a short secret: it
+/// is wiped like the plaintext.
+#[derive(Clone, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
 pub struct SenderSignature(Box<[u8; SenderSignature::LEN]>);
 
 impl SenderSignature {
@@ -209,6 +214,14 @@ mod tests {
     fn sizes_follow_fips_204_and_ed25519() {
         assert_eq!(SenderPublicKey::LEN, 1984);
         assert_eq!(SenderSignature::LEN, 3373);
+    }
+
+    /// A signature covers the secret: left in memory it confirms a guess.
+    #[test]
+    fn a_signature_and_its_key_wipe_on_drop() {
+        fn wipes_on_drop<T: ZeroizeOnDrop>() {}
+        wipes_on_drop::<SenderSignature>();
+        wipes_on_drop::<SenderPublicKey>();
     }
 
     #[test]

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { encode } from '../src/lib/base64url';
-import { IDENTITY_KEY, loadOrCreateSeed, replaceSeed, type SeedStore } from '../src/lib/identity';
+import { IDENTITY_KEY, isKept, loadOrCreateSeed, replaceSeed, type SeedStore } from '../src/lib/identity';
 
 class MemoryStore implements SeedStore {
   items = new Map<string, string>();
@@ -34,6 +34,13 @@ describe('sender identity', () => {
     const replaced = replaceSeed(store, fresh);
     expect(replaced).not.toEqual(old);
     expect(loadOrCreateSeed(store, fresh)).toEqual(replaced);
+  });
+
+  it('knows whether it will still be here the next time', () => {
+    const store = new MemoryStore();
+    expect(isKept(store, loadOrCreateSeed(store, fresh))).toBe(true);
+    expect(isKept(null, loadOrCreateSeed(null, fresh))).toBe(false);
+    expect(isKept({ getItem: () => null, setItem: () => {} }, fresh())).toBe(false);
   });
 
   describe('adversary', () => {
