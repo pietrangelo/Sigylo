@@ -60,6 +60,21 @@ jobs:
             echo "::error::tag $GITHUB_REF_NAME does not match version $VERSION in app/tauri.conf.json"
             exit 1
           fi
+      # Installers people may already have downloaded are never replaced: two
+      # different programs would share one name. Only a new version goes out.
+      - name: This version is not published yet
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          published="$(gh api "repos/$GH_REPO/releases?per_page=100" \
+            --jq '[.[] | select(.draft | not) | .tag_name] | index("app-v'"$VERSION"'") != null')"
+          if [[ "$published" != false ]]; then
+            echo "::error file=app/tauri.conf.json::$VERSION is already published: raise the version"
+            exit 1
+          fi
       # A tag can sit on any commit, even one never reviewed: only what main
       # holds is built.
       - name: The tagged commit is on main
@@ -154,11 +169,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
           targets: ${{ runner.os == 'macOS' && 'wasm32-unknown-unknown,aarch64-apple-darwin,x86_64-apple-darwin' || 'wasm32-unknown-unknown' }}
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
-        with:
-          workspaces: |
-            . -> target
-            app -> target
+      # No cache, as in the deploy: what people install is built from the commit
+      # and the lock files alone, never from what a CI run left behind.
       - uses: taiki-e/install-action@8cca0918f8471c33515202b73f56ab27f2bed283 # v2
         with:
           tool: wasm-bindgen@${{ env.WASM_BINDGEN_VERSION }}
@@ -166,8 +178,6 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
-          cache: npm
-          cache-dependency-path: web/package-lock.json
       - run: npm ci && npm run build:app
         working-directory: web
         shell: bash
@@ -240,7 +250,8 @@ jobs:
           merge-multiple: true
           path: ${{ runner.temp }}/installers
       # Like tauri-action: the draft for the tag is reused (gh finds drafts
-      # too), or made on this commit; an asset of the same name is replaced.
+      # too), or made on this commit; an asset of the same name is replaced,
+      # in a draft only. SHA256SUMS lets anyone check a download.
       - name: Attach the installers to the draft
         env:
           GH_TOKEN: ${{ github.token }}
@@ -253,6 +264,11 @@ jobs:
           if ! gh release view "$tag" > /dev/null; then
             gh release create "$tag" --draft --prerelease --target "$GITHUB_SHA" \
               --title "Sigylo app $VERSION" \
-              --notes "Installers of the Sigylo app, built from this tag by GitHub Actions. Not signed yet."
+              --notes "Installers of the Sigylo app, built from this tag by GitHub Actions. Not signed yet: check a download with \`sha256sum --check --ignore-missing SHA256SUMS\`."
           fi
+          if [[ "$(gh release view "$tag" --json isDraft --jq .isDraft)" != true ]]; then
+            echo "::error::$tag is already published: its files are never replaced, raise the version"
+            exit 1
+          fi
+          (cd "$INSTALLERS" && sha256sum -- * > "$RUNNER_TEMP/SHA256SUMS" && mv "$RUNNER_TEMP/SHA256SUMS" .)
           gh release upload "$tag" "$INSTALLERS"/* --clobber

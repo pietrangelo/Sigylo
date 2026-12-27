@@ -1,0 +1,13 @@
+# Advisories checked by hand that do not reach Sigylo (`cargo audit`, run every
+# week by .github/workflows/audit.yml). Each says why, and when to drop it.
+[advisories]
+ignore = [
+    # crypto-bigint 0.5 comes with opaque-ke through elliptic-curve, for the
+    # NIST curves. Our suite is Ristretto255, whose arithmetic is dalek's.
+    # Drop it with opaque-ke 4.1.
+    "RUSTSEC-2026-0387",
+    # curve25519-dalek 4 comes with opaque-ke. The bug is in the AVX-512
+    # backend, built only by a nightly compiler; ours runs as Wasm.
+    # Drop it with opaque-ke 4.1.
+    "RUSTSEC-2026-0620",
+]

@@ -1,5 +1,6 @@
 //! Adapters for the Sealing ports, built on pure-Rust RustCrypto crates
-//! (constant-time implementations, no C, compile unchanged to Wasm).
+//! (written to run in constant time, no C, compile unchanged to Wasm; the
+//! lattice crates say they were never independently audited).
 //!
 //! | Port | Adapter | Primitive |
 //! |---|---|---|

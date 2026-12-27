@@ -10,10 +10,10 @@ rust-version.workspace = true
 [dependencies]
 sealing.workspace = true
 zeroize.workspace = true
-ml-kem = { version = "0.3.2", features = ["hazmat", "zeroize"] }
+ml-kem = { version = "0.3.7", features = ["hazmat", "zeroize"] }
 x25519-dalek = { version = "3.0.0", features = ["static_secrets", "zeroize"] }
 ed25519-dalek = { version = "3.0.0", default-features = false, features = ["zeroize"] }
-ml-dsa = { version = "0.1.1", default-features = false, features = ["alloc", "zeroize"] }
+ml-dsa = { version = "0.1.3", default-features = false, features = ["alloc", "zeroize"] }
 chacha20poly1305 = { version = "0.11.0", features = ["zeroize"] }
 hkdf = "0.13.0"
 sha3 = { version = "0.11.0", features = ["zeroize"] }
@@ -24,6 +24,10 @@ getrandom = "0.4.3"
 sha2 = { version = "0.11.1", default-features = false, features = ["zeroize"] }
 shake = { version = "0.1.0", default-features = false, features = ["zeroize"] }
 blake2 = { version = "0.11.0", default-features = false, features = ["zeroize"] }
+# ml-kem hashes with a sha3 of its own, newer than ours, and does not ask it to
+# wipe; chacha20poly1305 does not ask poly1305 either.
+sha3_in_ml_kem = { package = "sha3", version = "0.12.0", default-features = false, features = ["zeroize"] }
+poly1305 = { version = "0.9.1", default-features = false, features = ["zeroize"] }
 
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
 getrandom = { version = "0.4.3", features = ["wasm_js"] }

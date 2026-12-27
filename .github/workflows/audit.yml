@@ -1,0 +1,49 @@
+name: Dependency advisories
+
+# Every week, and by hand: does a locked dependency have a published
+# vulnerability? A red run mails the owner. Not on pull requests: an advisory
+# published today would stop a change that has nothing to do with it.
+# No secret, no environment, nothing built from the dependencies themselves.
+on:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_AUDIT_VERSION: 0.23.0
+
+jobs:
+  audit:
+    name: Rust and npm advisories
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@8cca0918f8471c33515202b73f56ab27f2bed283 # v2
+        with:
+          tool: cargo-audit@${{ env.CARGO_AUDIT_VERSION }}
+      # What does not reach us is listed, with the reason, in .cargo/audit.toml.
+      - name: The engine and the relay
+        run: cargo audit
+      - name: The app
+        if: always()
+        run: cargo audit --file app/Cargo.lock
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        if: always()
+        with:
+          node-version: 22
+      - name: The page
+        if: always()
+        run: npm audit --package-lock-only
+        working-directory: web
+      - name: What publishes the relay
+        if: always()
+        run: npm audit --package-lock-only
+        working-directory: worker
+      # specs/ is left out: Quint pins a tar with open advisories and uses it
+      # only to unpack its own model checker. No secret and nothing we publish
+      # goes near it. Add it back once Quint moves to tar 8.

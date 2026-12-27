@@ -12,3 +12,5 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Check that the Claude configuration is encrypted
         run: .claude/cc/cc check
+      - name: A stranger's branch runs nothing in an unlocked clone
+        run: bash scripts/cc-test.sh

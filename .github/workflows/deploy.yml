@@ -26,9 +26,13 @@ permissions:
   # To read whether CI passed on the commit a manual run would publish.
   actions: read
 
+# One at a time, and none dropped: by default a newer run in the queue cancels
+# the one waiting, and CI runs finish in any order, so the newest commit could
+# be the one cancelled. An older commit still stops at the tip check below.
 concurrency:
   group: production
   cancel-in-progress: false
+  queue: max
 
 env:
   CARGO_TERM_COLOR: always
@@ -116,7 +120,8 @@ jobs:
           [[ "$("$ESBUILD_BIN" --version)" == "$ESBUILD_VERSION" ]]
           worker-build --release
           nothing_downloaded
-          test -f build/worker/shim.mjs
+          test -f build/index.js
+          test -f build/index_bg.wasm
       # Hidden files included: the page ships .well-known/security.txt.
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -176,8 +181,10 @@ jobs:
         run: python3 -I scripts/deploy-config.py worker/wrangler.toml worker/wrangler.deploy.toml
       # The switch for the local runtime only (scripts/e2e.sh passes it to
       # wrangler dev) never ships: production keeps the Durable Objects in the
-      # EU. Nor does anything of the database that is gone (Hyperdrive, the drain).
-      - name: No local-only switch
+      # EU. Nor does anything of the database that is gone (Hyperdrive, the
+      # drain), nor a file whose settings break a promise (data in the EU, no
+      # logs, one origin, nothing bundled next to the token).
+      - name: The settings keep what the notice promises
         run: python3 -I scripts/local-switches.py worker/wrangler.deploy.toml
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
@@ -205,9 +212,60 @@ jobs:
             rm -rf "$dir"
             cp -R "$BUILT/$dir" "$dir"
           done
-          test -f worker/build/worker/shim.mjs
+          test -f worker/build/index.js
+          test -f worker/build/index_bg.wasm
           test -f web/dist/index.html
+      # Everything that can be known before publishing is checked before: from
+      # here to Deploy nothing changes what visitors get.
+      #
+      # The secret serving accounts is the one they were made with: another one
+      # would lock every account out. A site that does not answer is no reason
+      # not to publish its fix.
+      - name: The live secret is the one accounts were made with
+        run: |
+          set -euo pipefail
+          expected="$(python3 -I -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["vars"]["OPAQUE_CANARY"])' worker/wrangler.deploy.toml)"
+          echo "CANARY=$expected" >> "$GITHUB_ENV"
+          if ! live="$(curl -fsS --max-time 20 https://sigylo.net/api/account/canary | jq -er .canary)"; then
+            echo "::warning::sigylo.net does not say which secret it runs on; checked again after publishing"
+          elif [[ -n "$expected" && "$live" != "$expected" ]]; then
+            echo "::error file=worker/wrangler.toml::the live OPAQUE secret is not the one accounts were made with (canary $live, expected $expected); nothing was published"
+            exit 1
+          fi
+      # Backstop for the cron (CLAUDE.md §3): nothing sealed outlives 7 days, so
+      # R2 drops any object older than 8, even one the cron lost track of. The
+      # rule is added once; every run reads it back whole, since a shorter one
+      # would delete live secrets, and checks that nobody else reads the bucket.
+      - name: R2 is private and keeps nothing older than 8 days
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          bucket="https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/r2/buckets/sigylo-chunks"
+          # The token goes through a pipe, never on a command line.
+          ask() {
+            curl -fsS --max-time 30 -H @<(printf 'Authorization: Bearer %s\n' "$CLOUDFLARE_API_TOKEN") \
+              -H 'cf-r2-jurisdiction: eu' "$bucket/$1" -o "$RUNNER_TEMP/$2.json"
+          }
+          ask lifecycle lifecycle
+          status=0
+          python3 -I scripts/check-r2.py rules "$RUNNER_TEMP/lifecycle.json" || status=$?
+          if [[ "$status" == 3 ]]; then
+            (cd worker && ./node_modules/.bin/wrangler r2 bucket lifecycle add sigylo-chunks backstop \
+              --expire-days 8 --force --jurisdiction eu --config wrangler.deploy.toml)
+            ask lifecycle lifecycle
+            python3 -I scripts/check-r2.py rules "$RUNNER_TEMP/lifecycle.json"
+          elif [[ "$status" != 0 ]]; then
+            exit 1
+          fi
+          if ask domains/managed managed && ask domains/custom custom; then
+            python3 -I scripts/check-r2.py private "$RUNNER_TEMP/managed.json" "$RUNNER_TEMP/custom.json"
+          else
+            echo "::warning::this token cannot read whether the bucket has a public address; look in the Cloudflare dashboard"
+          fi
       - name: Deploy
+        id: publish
         run: ./node_modules/.bin/wrangler deploy --config wrangler.deploy.toml
         working-directory: worker
         env:
@@ -230,7 +288,7 @@ jobs:
           wrangler() { ./node_modules/.bin/wrangler "$@" --config wrangler.deploy.toml; }
           names="$(wrangler secret list --format json | jq -r '.[].name')"
           if ! grep -qx OPAQUE_SERVER_SEED <<<"$names"; then
-            if [[ -n "$(sed -n 's/^OPAQUE_CANARY = "\(.*\)"$/\1/p' wrangler.deploy.toml)" ]]; then
+            if [[ -n "$CANARY" ]]; then
               echo "::error file=worker/wrangler.toml::OPAQUE_SERVER_SEED is gone but OPAQUE_CANARY records it: a new secret would lock every account out. Restore it, or empty OPAQUE_CANARY to start over on purpose."
               exit 1
             fi
@@ -250,6 +308,19 @@ jobs:
           cmp served.html web/dist/index.html
           policy="$(sed -n 's/^  Content-Security-Policy: //p' web/public/_headers)"
           curl -fsS -D - -o /dev/null https://sigylo.net/ | tr -d '\r' | grep -iF "content-security-policy: $policy"
+          for file in web/dist/assets/*; do
+            curl -fsS --retry 5 --retry-all-errors "https://sigylo.net/assets/$(basename "$file")" -o served.asset
+            cmp served.asset "$file"
+          done
+          # A name that is not there yet must not be kept by browsers as if it
+          # were. The version before may still answer for a while.
+          for attempt in $(seq 30); do
+            missing="$(curl -sS -o /dev/null -w '%{http_code} %header{cache-control}' https://sigylo.net/assets/not-there.js)"
+            [[ "$missing" == 404* && "$missing" != *immutable* ]] && exit 0
+            sleep 10
+          done
+          echo "::error::a missing script is answered with: $missing"
+          exit 1
       # The secret serving accounts is the one they were made with. Its public
       # canary is compared with OPAQUE_CANARY; until that is recorded, the live
       # value is printed to be pasted into wrangler.toml.
@@ -257,26 +328,14 @@ jobs:
         run: |
           set -euo pipefail
           live="$(curl -fsS https://sigylo.net/api/account/canary | jq -er .canary)"
-          expected="$(sed -n 's/^OPAQUE_CANARY = "\(.*\)"$/\1/p' worker/wrangler.deploy.toml)"
-          if [[ -z "$expected" ]]; then
+          if [[ -z "$CANARY" ]]; then
             echo "::warning file=worker/wrangler.toml::OPAQUE_CANARY is not recorded yet; set it to \"$live\""
-          elif [[ "$live" != "$expected" ]]; then
-            echo "::error file=worker/wrangler.toml::the live OPAQUE secret is not the one accounts were made with (canary $live, expected $expected)"
+          elif [[ "$live" != "$CANARY" ]]; then
+            echo "::error file=worker/wrangler.toml::the live OPAQUE secret is not the one accounts were made with (canary $live, expected $CANARY)"
             exit 1
           fi
-      # Backstop for the cron (CLAUDE.md §3): nothing sealed outlives 7 days, so
-      # R2 drops any object older than 8, even one the cron lost track of. Added
-      # once; later runs only check that it is still there.
-      - name: R2 keeps nothing older than 8 days
-        working-directory: worker
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      # A red run usually means nothing was published: here it was.
+      - name: Say that this version is live
+        if: failure() && steps.publish.outcome == 'success'
         run: |
-          set -euo pipefail
-          r2() { ./node_modules/.bin/wrangler r2 bucket lifecycle "$@" --jurisdiction eu --config wrangler.deploy.toml; }
-          rules="$(r2 list sigylo-chunks)"
-          if ! grep -qw backstop <<<"$rules"; then
-            r2 add sigylo-chunks backstop --expire-days 8 --force
-          fi
-          r2 list sigylo-chunks | grep -qw backstop
+          echo "::error::this version IS live, but a check after publishing failed. Fix it with a new commit; do not roll the Worker back (CLAUDE.md §4)."
