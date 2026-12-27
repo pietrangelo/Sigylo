@@ -219,6 +219,11 @@ jobs:
           expect 1 off "$(rule backstop false "" "$days8")"
           expect 1 prefix "$(rule backstop true "a/" "$days8")"
           expect 1 a-second "$(rule backstop true "" "$days8"),$(rule other true "" '{"type":"Age","maxAge":0}')"
+          expect 1 a-second-prefix "$(rule backstop true "" "$days8"),$(rule other true "a/" '{"type":"Age","maxAge":86400}')"
+          expect 1 only-later "$(rule backstop true "" '{"type":"Age","maxAge":777600}')"
+          # The live bucket has two equal rules: harmless, like one that is off.
+          expect 0 twice "$(rule backstop true "" "$days8"),$(rule delete-after-8-days true "" "$days8")"
+          expect 0 twice-one-off "$(rule backstop true "" "$days8"),$(rule delete-after-8-days false "" "$days8")"
           printf '{"success":false,"result":null}' > "$dir/refused.json"
           printf '{"success":true,"result":{"enabled":false}}' > "$dir/managed.json"
           printf '{"success":true,"result":{"enabled":true}}' > "$dir/managed-on.json"
