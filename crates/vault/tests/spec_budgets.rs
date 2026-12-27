@@ -192,8 +192,8 @@ fn every_ledger_step_writes_the_rows_the_model_says() {
     d.chunk(&file.id, 0);
     d.ledger.post_request(d.now(), &NewRequest { lifetime: Lifetime::MIN, ..request }).unwrap();
     d.now.set(d.now.get() + i64::from(Lifetime::MIN.seconds()));
-    let (wrote, (gone, _)) = d.count(|| d.ledger.purge_batch(d.now()));
-    assert_eq!(gone, 2);
+    let (wrote, swept) = d.count(|| d.ledger.purge_batch(d.now()));
+    assert_eq!((swept.gone, swept.set_aside), (2, 0));
     assert_eq!(wrote, (remove + 2 * garbage) + remove + usage, "a file with one chunk in, and a request");
 }
 

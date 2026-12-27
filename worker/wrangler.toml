@@ -19,9 +19,10 @@ workers_dev = false
 command = "cargo install -q worker-build@0.8.7 --locked && worker-build --release"
 
 # The Svelte client (web/dist) is served as static assets; only /api/* and names
-# that are no file reach the Worker, which answers 404. Not the page instead:
-# during a deploy a script not there yet would be answered with the page, kept
-# as that script for a year (_headers), and the visitor would see nothing.
+# that are no file reach the Worker, which answers 404 (src/not_found.html). Not
+# the client instead: during a deploy a script not there yet would be answered
+# with the page, kept as that script for a year (_headers), and the visitor would
+# see nothing. "404-page" would keep its page for a year in the same way.
 [assets]
 directory = "../web/dist"
 run_worker_first = ["/api/*"]

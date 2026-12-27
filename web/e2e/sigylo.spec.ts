@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
-import { type Browser, type Page, type Request } from '@playwright/test';
+import { DatabaseSync } from 'node:sqlite';
+import { type APIRequestContext, type Browser, type Page, type Request } from '@playwright/test';
 import { expect, test } from './fixtures';
 import { catalogs } from '../src/lib/i18n';
 import { legal } from '../src/lib/legal';
@@ -134,7 +135,7 @@ function r2Objects(): number {
   }
 }
 
-test('a file lives in R2, its records in the vault; revoking empties R2', async ({ page, request }) => {
+test('a file lives in R2, its records in the vault; revoking empties R2', async ({ page }) => {
   test.skip(!process.env.SIGYLO_E2E_STATE, 'needs scripts/e2e.sh');
   const before = r2Objects();
   const { revoke } = await sealFile(page, { retention: 'expiry' });
@@ -148,11 +149,100 @@ test('a file lives in R2, its records in the vault; revoking empties R2', async 
   // Revoking deletes a file's chunks from R2 at once, not at the next cron,
   // so revoking in a loop cannot pile objects up in R2.
   await expect.poll(r2Objects).toBe(before);
-  // The cron (every 15 minutes in production) still runs cleanly.
-  const cron = await request.post('/cdn-cgi/local/explorer/api/local/scheduled?worker=sigylo&cron=*/15+*+*+*+*', {
-    data: { cron: '*/15 * * * *' },
+});
+
+/** Runs the relay's cron (every 15 minutes in production): its status is the run's outcome. */
+async function cron(request: APIRequestContext): Promise<number> {
+  return (await request.get('/cdn-cgi/local/scheduled')).status();
+}
+
+/** Edits the local vault's records, as time or damage would, and gives back what `edit` returns. */
+function inVault<T>(edit: (vault: DatabaseSync) => T): T {
+  const directory = `${process.env.SIGYLO_E2E_STATE}/v3/do/sigylo-SigyloVault`;
+  const file = readdirSync(directory).find((name) => name.endsWith('.sqlite') && name !== 'metadata.sqlite');
+  const vault = new DatabaseSync(`${directory}/${file}`);
+  try {
+    return edit(vault);
+  } finally {
+    vault.close();
+  }
+}
+
+/**
+ * Makes the last entry of a time index (`x` expiry, `g` garbage: see
+ * crates/vault/src/core/keys.rs) due a minute ago, in its key and in the
+ * record it names, and gives back that record's key.
+ */
+function makeDue(index: 'x' | 'g'): string {
+  return inVault((vault) => {
+    const last = vault.prepare('SELECT key FROM _cf_KV WHERE key GLOB ? ORDER BY key DESC LIMIT 1');
+    const key = String(last.get(`${index}*`)?.key);
+    const [due, rest] = [key.slice(1, 17), key.slice(17)];
+    const past = (BigInt(Math.floor(Date.now() / 1000)) - 60n).toString(16).padStart(16, '0');
+    const record = index === 'x' ? rest : `o${rest}`;
+    const hex = String(vault.prepare('SELECT hex(value) AS hex FROM _cf_KV WHERE key = ?').get(record)?.hex);
+    const aged = hex.toLowerCase().replace(due, past);
+    expect(aged).not.toBe(hex.toLowerCase());
+    vault.prepare('UPDATE _cf_KV SET value = ? WHERE key = ?').run(Buffer.from(aged, 'hex'), record);
+    vault.prepare('UPDATE _cf_KV SET key = ? WHERE key = ?').run(`${index}${past}${rest}`, key);
+    return record;
   });
-  expect(cron.ok(), await cron.text()).toBe(true);
+}
+
+const inStore = (key: string) =>
+  inVault((vault) => vault.prepare('SELECT 1 FROM _cf_KV WHERE key = ?').get(key) !== undefined);
+
+test('the cron deletes what expired, first its record and then its ciphertext', async ({ page, request }) => {
+  test.skip(!process.env.SIGYLO_E2E_STATE, 'needs scripts/e2e.sh');
+  const before = r2Objects();
+  await sealSecret(page, { retention: 'expiry' });
+  expect(await cron(request)).toBe(200);
+  expect(r2Objects()).toBe(before + 1);
+
+  const deposit = makeDue('x');
+  expect(await cron(request)).toBe(200);
+  expect(inStore(deposit)).toBe(false);
+  // The ciphertext waits a few minutes more, for whoever was reading it.
+  expect(r2Objects()).toBe(before + 1);
+  const object = makeDue('g');
+  expect(await cron(request)).toBe(200);
+  expect(r2Objects()).toBe(before);
+  expect(inStore(object)).toBe(false);
+});
+
+test('a record nobody can read fails one cron run, where the owner sees it, and stops nothing', async ({
+  page,
+  browser,
+  request,
+}) => {
+  test.skip(!process.env.SIGYLO_E2E_STATE, 'needs scripts/e2e.sh');
+  await sealSecret(page, { retention: 'expiry' });
+  const damaged = makeDue('x');
+  // Another version of the record, in the first byte after the storage's own four.
+  const newer = "UPDATE _cf_KV SET value = substr(value, 1, 4) || x'09' || substr(value, 6) WHERE key = ?";
+  inVault((vault) => vault.prepare(newer).run(damaged));
+  await sealSecret(await freshPage(browser), { retention: 'expiry' });
+  const next = makeDue('x');
+  expect(await cron(request)).toBe(500);
+  expect(inStore(next)).toBe(false);
+  expect(inStore(damaged)).toBe(true);
+  expect(await cron(request)).toBe(200);
+});
+
+test('the API answers no other method, no page elsewhere, and nothing that could be framed', async ({ request }) => {
+  const address = `/api/requests/${'A'.repeat(22)}`;
+  const reply = await request.get(address);
+  expect(reply.status()).toBe(404);
+  expect(reply.headers()['content-security-policy']).toBe("default-src 'none'; frame-ancestors 'none'");
+  expect(reply.headers()['cross-origin-resource-policy']).toBe('same-origin');
+  expect(reply.headers()['strict-transport-security']).toContain('max-age=');
+  // The runtime's library takes a method it does not know for a GET.
+  for (const method of ['PROPFIND', 'PURGE', 'DELETE']) {
+    expect((await request.fetch(address, { method })).status(), method).toBe(405);
+  }
+  // What a page elsewhere sends when it prefetches the address on speculation.
+  const prefetch = await request.get(address, { headers: { 'Sec-Fetch-Site': 'none' } });
+  expect(prefetch.status()).toBe(403);
 });
 
 test('a burned secret leaves R2 as it is read', async ({ page, browser }) => {
@@ -562,6 +652,20 @@ test.describe('adversary', () => {
     await page.goto('/');
     const script = await page.locator('script[src]').first().getAttribute('src');
     expect(await kept(script!)).toBe('public, max-age=31536000, immutable');
+  });
+
+  test('a link whose # became %23 is explained, not opened', async ({ page }) => {
+    const { link } = await sealSecret(page, { retention: 'expiry' });
+    const damaged = link.replace('#', '%23');
+    const calls: string[] = [];
+    page.on('request', (r) => calls.push(new URL(r.url()).pathname));
+    const answer = await page.goto(damaged);
+    expect(answer?.status()).toBe(404);
+    expect(answer?.headers()['referrer-policy']).toBe('no-referrer');
+    for (const lang of ['en', 'it', 'fr', 'es', 'de']) await expect(page.locator(`section[lang=${lang}]`)).toBeVisible();
+    // Styled by our own file: the page's policy lets nothing else in.
+    expect(await page.locator('main').evaluate((main) => getComputedStyle(main).maxWidth)).toBe('610px');
+    expect(calls.filter((path) => path.startsWith('/api/'))).toEqual([]);
   });
 
   test('a script added on the way does not run, even from our own origin', async ({ page }) => {

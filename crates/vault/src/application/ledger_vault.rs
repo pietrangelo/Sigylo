@@ -16,6 +16,7 @@ use custody::{
 };
 
 use super::ledger::{Entry, Ledger, NewRequest};
+use super::lookup::Swept;
 use super::ports::{Clock, KeyValue, PayloadStore};
 use crate::core::Stored;
 
@@ -186,14 +187,6 @@ impl<K: KeyValue, P: PayloadStore, I: IdSource, C: Clock> Vault for LedgerVault<
     }
 
     async fn purge_expired(&self) -> Result<u64, CustodyError> {
-        let mut gone = 0;
-        for _ in 0..PURGE_BATCHES {
-            let (batch, more) = self.ledger.purge_batch(self.now())?;
-            gone += batch;
-            if !more {
-                break;
-            }
-        }
-        Ok(gone)
+        Swept::all(PURGE_BATCHES, || self.ledger.purge_batch(self.now()))
     }
 }

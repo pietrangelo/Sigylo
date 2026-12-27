@@ -17,9 +17,11 @@ use access::{
 };
 use custody::CustodyError;
 
+use super::lookup::{Lookup, Swept};
 use super::ports::{Clock, KeyValue};
 use super::scratch::Scratch;
 use crate::core::account_keys as keys;
+use crate::core::keys as custody_keys;
 use crate::core::{
     ACCOUNT_BYTES_CEILING, ACCOUNT_COST, ACCOUNT_PURGE_BATCHES, ACCOUNT_TEARDOWN_ROWS_PER_DAY, AccountRecord,
     AccountUsage, Class, ENROLLS_PER_DAY, KEYRING_BYTES_CEILING, KEYRING_GROWTH_BYTES_PER_DAY, KEYRING_ROWS_PER_DAY,
@@ -102,10 +104,14 @@ impl<'s, K: KeyValue, C: Clock> AccountLedger<'s, K, C> {
     }
 
     fn read<T>(&self, key: &str, decode: impl Fn(&[u8]) -> Option<T>) -> Result<Option<T>, CustodyError> {
-        match self.kv.get(key)? {
-            None => Ok(None),
-            Some(bytes) => decode(&bytes).map(Some).ok_or_else(damaged),
-        }
+        Lookup::of(&self.kv, key, decode)?.required()
+    }
+
+    /// Moves an index entry whose session does not read out of the way of
+    /// the clean-up. The session's record stays, and stays counted.
+    fn set_aside(&self, index_key: &str) -> Result<(), CustodyError> {
+        self.put(&custody_keys::set_aside(index_key), &[])?;
+        self.delete(index_key)
     }
 
     fn usage(&self, now: UnixTime) -> Result<AccountUsage, CustodyError> {
@@ -205,40 +211,39 @@ impl<'s, K: KeyValue, C: Clock> AccountLedger<'s, K, C> {
     }
 
     /// Removes expired sessions, earliest first, in one step that looks at
-    /// [`PURGE_BATCH`] index entries at most. Says how many went, and
-    /// whether more may be waiting.
-    fn purge_batch(&self, now: UnixTime) -> Result<(u64, bool), CustodyError> {
+    /// [`PURGE_BATCH`] index entries at most. An entry whose session does
+    /// not read is set aside, so it never stops what expires after it.
+    fn purge_batch(&self, now: UnixTime) -> Result<Swept, CustodyError> {
         if !self.may_tear_down(now)? {
-            return Ok((0, false));
+            return Ok(Swept::default());
         }
         self.step(now, Rows::Others, |usage| {
             let expired = self.kv.range(keys::SESSION_EXPIRY, &keys::session_expiry_bound(now), PURGE_BATCH)?;
-            let more = expired.len() == PURGE_BATCH;
-            let mut gone: u64 = 0;
+            let mut swept = Swept { more: expired.len() == PURGE_BATCH, ..Swept::default() };
             for (key, _) in expired {
-                let (at, digest) = keys::parse_session_expiry(&key).ok_or_else(damaged)?;
-                match self.session(&digest)? {
-                    Some(session) if session.expires_at == at => {
+                let Some((at, digest)) = keys::parse_session_expiry(&key) else {
+                    self.set_aside(&key)?;
+                    swept.set_aside += 1;
+                    continue;
+                };
+                match Lookup::of(&self.kv, &keys::session(&digest), SessionRecord::decode)? {
+                    Lookup::Found(session) if session.expires_at == at => {
                         self.remove_session(usage, &digest, &session)?;
-                        gone = gone.saturating_add(1);
+                        swept.gone += 1;
+                    }
+                    Lookup::Unreadable => {
+                        self.set_aside(&key)?;
+                        swept.set_aside += 1;
                     }
                     _ => self.delete(&key)?,
                 }
             }
-            Ok((gone, more))
+            Ok(swept)
         })
     }
 
     fn purge_sessions(&self, now: UnixTime) -> Result<u64, CustodyError> {
-        let mut gone: u64 = 0;
-        for _ in 0..ACCOUNT_PURGE_BATCHES {
-            let (batch, more) = self.purge_batch(now)?;
-            gone = gone.saturating_add(batch);
-            if !more {
-                break;
-            }
-        }
-        Ok(gone)
+        Swept::all(ACCOUNT_PURGE_BATCHES, || self.purge_batch(now))
     }
 
     // ---- use cases -----------------------------------------------------

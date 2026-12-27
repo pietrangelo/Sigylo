@@ -1024,6 +1024,27 @@ mod account_adversary {
     }
 
     #[test]
+    fn one_unreadable_session_never_stops_the_others_from_expiring() {
+        let desk = Desk::default();
+        desk.enrolled(1);
+        for n in 1..5 {
+            desk.open(1, n, 100 + n);
+        }
+        let held = desk.usage().sessions;
+        desk.kv.tamper(&keys::session(&digest(1)), vec![0x7F; 41]);
+        desk.plant("e000".into());
+        desk.advance(1000);
+        // The run does all its work, then fails: the damage must be seen.
+        assert_eq!(desk.ledger().purge_expired(), unavailable());
+        for n in 2..5 {
+            assert_eq!(desk.kv.get_record(&keys::session(&digest(n))), None);
+        }
+        assert!(desk.kv.keys().iter().all(|k| !k.starts_with('e')), "{:?}", desk.kv.keys());
+        assert_eq!(desk.usage().sessions, held / 4, "what was set aside stays counted");
+        assert_eq!(desk.ledger().purge_expired(), Ok(0));
+    }
+
+    #[test]
     fn stale_index_entries_go_without_touching_the_counters() {
         let desk = Desk::default();
         desk.enrolled(1);
