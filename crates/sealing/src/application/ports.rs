@@ -1,5 +1,5 @@
 //! Ports: the cryptographic capabilities the domain needs, without naming
-//! any library. `sealing-adapters` implements them with audited RustCrypto
+//! any library. `sealing-adapters` implements them with RustCrypto
 //! primitives; tests can plug in deterministic fakes.
 
 use zeroize::Zeroizing;

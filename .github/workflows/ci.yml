@@ -152,11 +152,90 @@ jobs:
           printf '[[env.staging.hyperdrive]]\nbinding = "DB"\n' > "$dir/nested-hyperdrive.toml"
           printf 'hyperdrive = [{ binding = "DB", id = "x" }]\n' > "$dir/inline-hyperdrive.toml"
           for bad in "$dir"/*.toml; do
-            if python3 scripts/local-switches.py "$bad" > /dev/null; then
+            # Not `if python3 ... | grep`: with pipefail its failure would win.
+            said="$(python3 scripts/local-switches.py "$bad" || true)"
+            if ! grep -q 'wrangler dev only' <<<"$said"; then
               echo "::error::scripts/local-switches.py missed $(basename "$bad")"
               exit 1
             fi
           done
+      # Our own file with one setting broken at a time, each named by the check.
+      - name: The deploy keeps the settings the notice promises
+        run: |
+          set -euo pipefail
+          dir="$(mktemp -d)"
+          bad() {
+            sed "$3" worker/wrangler.toml > "$dir/$1.toml"
+            if cmp -s "$dir/$1.toml" worker/wrangler.toml; then
+              echo "::error::the $1 fixture changes nothing"
+              exit 1
+            fi
+            said="$(python3 -I scripts/local-switches.py "$dir/$1.toml" || true)"
+            if ! grep -qF "::$2" <<<"$said"; then
+              echo "::error::scripts/local-switches.py missed $1: $said"
+              exit 1
+            fi
+          }
+          bad no-jurisdiction r2_buckets '/^jurisdiction = /d'
+          bad other-jurisdiction r2_buckets 's/^jurisdiction = .*/jurisdiction = "us"/'
+          bad logs-on observability 's/^enabled = false/enabled = true/'
+          bad logs-unsaid observability '/^\[observability\]/,$d'
+          bad traces observability '$a [observability.traces]\nenabled = true'
+          bad logpush logpush '1i logpush = true'
+          bad tail tail_consumers '1i tail_consumers = [{ service = "x" }]'
+          bad environment env '$a [env.staging]\nname = "x"'
+          bad workers-dev workers_dev 's/^workers_dev = false/workers_dev = true/'
+          bad more-routes routes 's/^routes = .*/routes = ["*.sigylo.net\/*"]/'
+          bad bundled no_bundle '/^no_bundle/d'
+          bad shim main 's/^main = .*/main = "build\/worker\/shim.mjs"/'
+          bad page-for-404 assets 's/^not_found_handling = .*/not_found_handling = "single-page-application"/'
+          bad no-cron triggers '/^crons = /d'
+          bad clear-secret vars.OPAQUE_SERVER_SEED '/^OPAQUE_CANARY = /a OPAQUE_SERVER_SEED = "x"'
+      # What the deploy reads back from R2, against answers of the shape the
+      # Cloudflare API gives.
+      - name: The deploy tells a wrong R2 setting from a right one
+        run: |
+          set -euo pipefail
+          dir="$(mktemp -d)"
+          multipart='{"id":"Default Multipart Abort Rule","enabled":true,"conditions":{},"abortMultipartUploadsTransition":{"condition":{"type":"Age","maxAge":604800}}}'
+          rule() { # id, enabled, prefix, condition
+            printf '{"id":"%s","enabled":%s,"conditions":{"prefix":"%s"},"deleteObjectsTransition":{"condition":%s}}' "$@"
+          }
+          expect() { # status, name, rules
+            printf '{"success":true,"result":{"rules":[%s]}}' "$3" > "$dir/$2.json"
+            status=0
+            python3 -I scripts/check-r2.py rules "$dir/$2.json" > /dev/null || status=$?
+            if [[ "$status" != "$1" ]]; then
+              echo "::error::scripts/check-r2.py: $2 gave $status, not $1"
+              exit 1
+            fi
+          }
+          days8='{"type":"Age","maxAge":691200}'
+          expect 0 right "$multipart,$(rule backstop true "" "$days8")"
+          expect 3 none "$multipart"
+          expect 3 empty ""
+          expect 1 one-day "$(rule backstop true "" '{"type":"Age","maxAge":86400}')"
+          expect 1 by-date "$(rule backstop true "" '{"type":"Date","date":"2030-01-01T00:00:00Z"}')"
+          expect 1 off "$(rule backstop false "" "$days8")"
+          expect 1 prefix "$(rule backstop true "a/" "$days8")"
+          expect 1 a-second "$(rule backstop true "" "$days8"),$(rule other true "" '{"type":"Age","maxAge":0}')"
+          printf '{"success":false,"result":null}' > "$dir/refused.json"
+          printf '{"success":true,"result":{"enabled":false}}' > "$dir/managed.json"
+          printf '{"success":true,"result":{"enabled":true}}' > "$dir/managed-on.json"
+          printf '{"success":true,"result":{"domains":[]}}' > "$dir/custom.json"
+          printf '{"success":true,"result":{"domains":[{"domain":"x.example"}]}}' > "$dir/custom-one.json"
+          python3 -I scripts/check-r2.py private "$dir/managed.json" "$dir/custom.json"
+          for pair in "managed-on custom" "managed custom-one" "refused custom" "managed refused"; do
+            read -r managed custom <<<"$pair"
+            if python3 -I scripts/check-r2.py private "$dir/$managed.json" "$dir/$custom.json" > /dev/null; then
+              echo "::error::scripts/check-r2.py missed $pair"
+              exit 1
+            fi
+          done
+          if python3 -I scripts/check-r2.py rules "$dir/refused.json" > /dev/null; then
+            echo "::error::scripts/check-r2.py took a refusal for an answer"
+            exit 1
+          fi
       - run: cargo fmt --all --check
       # --locked: what is built is what Cargo.lock says, and the deploy builds the same.
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings

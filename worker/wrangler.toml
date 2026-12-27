@@ -1,6 +1,10 @@
 # Sigylo relay + web client on one origin (Workers Static Assets).
 name = "sigylo"
-main = "build/worker/shim.mjs"
+# What worker-build made, uploaded as it is. Bundled again here, a program of the
+# build could write an import that packs files of the deploy job, the Cloudflare
+# token in its environment included, into the published Worker.
+main = "build/index.js"
+no_bundle = true
 compatibility_date = "2026-10-01"
 
 # Production origin. The zone lives in the same Cloudflare account; wrangler creates
@@ -14,11 +18,14 @@ workers_dev = false
 [build]
 command = "cargo install -q worker-build@0.8.7 --locked && worker-build --release"
 
-# The Svelte client (web/dist) is served as static assets; only /api/* runs the Worker.
+# The Svelte client (web/dist) is served as static assets; only /api/* and names
+# that are no file reach the Worker, which answers 404. Not the page instead:
+# during a deploy a script not there yet would be answered with the page, kept
+# as that script for a year (_headers), and the visitor would see nothing.
 [assets]
 directory = "../web/dist"
 run_worker_first = ["/api/*"]
-not_found_handling = "single-page-application"
+not_found_handling = "none"
 
 # The sealed chunks of files (opaque ciphertext under random names), in the EU.
 # Create the bucket once (after `npm ci --ignore-scripts` here):

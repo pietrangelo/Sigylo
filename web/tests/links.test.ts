@@ -137,7 +137,7 @@ describe('dropping the key from the address bar', () => {
 
   describe('adversary', () => {
     it('a path that reads as another host still resolves to this origin, without a fragment', () => {
-      // The SPA fallback serves the page at //x.example/: replacing with the
+      // Served at //x.example/, as an SPA fallback would, replacing with the
       // pathname would resolve to https://x.example/ and make replaceState throw.
       const base = 'https://sigylo.net//x.example/#/s/AAAAAAAAAAAAAAAAAAAAAA/' + 'A'.repeat(43);
       expect(new URL(new URL(base).pathname, base).origin).toBe('https://x.example');

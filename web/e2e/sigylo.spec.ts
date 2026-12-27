@@ -529,8 +529,36 @@ test.describe('adversary', () => {
     }
   });
 
+  test('a script the server does not have yet is not kept as if it were there', async ({ page, request }) => {
+    // For a moment after a deploy the new page can ask for a script this
+    // location does not have: the page in its place, kept for a year, would
+    // leave the visitor with nothing on screen.
+    const missing = await request.get('/assets/index-notyet.js');
+    expect(missing.status()).toBe(404);
+    expect(missing.headers()['cache-control']).toBe('no-store');
+    expect((await request.get('/account')).status()).toBe(404);
+    const kept = async (path: string) => (await request.get(path)).headers()['cache-control'];
+    // Nor does the back button bring back a page with a secret on it.
+    for (const path of ['/', '/index.html', '/.well-known/security.txt']) expect(await kept(path), path).toBe('no-store');
+    await page.goto('/');
+    const script = await page.locator('script[src]').first().getAttribute('src');
+    expect(await kept(script!)).toBe('public, max-age=31536000, immutable');
+  });
+
+  test('a script added on the way does not run, even from our own origin', async ({ page }) => {
+    await page.route('**/injected.js', (route) => route.fulfill({ contentType: 'text/javascript', body: 'document.documentElement.dataset.injected = location.href;' }));
+    await page.route((url) => url.pathname === '/', async (route) => {
+      const response = await route.fetch();
+      await route.fulfill({ response, body: (await response.text()).replace('</head>', '<script src="/injected.js"></script></head>') });
+    });
+    await page.goto('/');
+    await expect(page.getByTestId('secret')).toBeVisible();
+    await page.waitForLoadState('load');
+    expect(await page.evaluate(() => document.documentElement.dataset.injected ?? null)).toBeNull();
+  });
+
   test('a link reached through a path that reads as another host still loses its key', async ({ page, browser }) => {
-    // The SPA fallback serves the page at //x.example/: replacing the entry
+    // Served at //x.example/, as an SPA fallback would, replacing the entry
     // with that pathname would resolve to https://x.example/ and throw.
     const { link, revoke } = await sealSecret(page, { retention: 'expiry' });
     const origin = new URL(link).origin;
