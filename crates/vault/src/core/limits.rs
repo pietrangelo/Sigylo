@@ -10,10 +10,12 @@ pub const OBJECT_BYTES_CEILING: u64 = 50 * 1024 * 1024 * 1024;
 /// The largest, a request, is under 1.3 KiB, so this stays near 1 GiB at most.
 pub const RECORD_CEILING: u64 = 1_000_000;
 
-/// Rows written in one day (UTC) past which nothing new is stored. The vault
-/// runs on Workers Paid, where rows past the 50 million a month included cost
-/// $1 per million and nothing is blocked: this caps what a flood can add to
-/// the bill at about $1 a day. Past it, storing stops for everyone, worldwide,
+/// Rows written to store something in one day (UTC) past which nothing new is
+/// stored. Rows written to open, burn or clean up are not among them: they
+/// have [`TEARDOWN_WRITES_PER_DAY`]. The vault runs on Workers Paid, where
+/// rows past the 50 million a month included cost $1 per million and nothing
+/// is blocked: with the teardown budget this caps what a flood can add to
+/// the bill at about $2 a day. Past it, storing stops for everyone, worldwide,
 /// until UTC midnight (opening, burning, revoking and purging go on); the
 /// per-class limits below keep one class of writes from reaching it alone and
 /// starving the others. On Workers Free (100,000 rows a day, then every write
@@ -57,15 +59,17 @@ pub const REQUEST_ROWS_PER_DAY: u32 = 150_000;
 const _: () = {
     assert!(REQUEST_RECORD_CEILING <= RECORD_CEILING - DEPOSIT_RECORD_RESERVE);
     assert!(REQUEST_ROWS_PER_DAY <= STORING_WRITES_PER_DAY - DEPOSIT_WRITES_RESERVE);
+    assert!(TEARDOWN_WRITES_PER_DAY >= STORING_WRITES_PER_DAY);
     assert!(DEPOSIT_RECORD_RESERVE > 0 && DEPOSIT_WRITES_RESERVE > 0);
     assert!(ENVELOPE_BYTES_RESERVE > 0 && ENVELOPE_BYTES_RESERVE < OBJECT_BYTES_CEILING);
 };
 
-/// Rows written in one day past which purging and collecting wait for the
-/// next day: tearing a secret down costs about twice the writes of storing
-/// it, so this leaves room to clean up a full day of storing, and still caps
-/// the bill. Expired records are invisible anyway.
-pub const TEARDOWN_WRITES_PER_DAY: u32 = 2 * STORING_WRITES_PER_DAY;
+/// Rows written in one day for anything but storing (opening and burning
+/// included, though they never wait) past which purging and collecting wait
+/// for the next day. Undoing never costs more rows than storing did (checked
+/// in `specs/daily_budgets.qnt`), so as much again cleans up a full day of
+/// storing, and still caps the bill. Expired records are invisible anyway.
+pub const TEARDOWN_WRITES_PER_DAY: u32 = STORING_WRITES_PER_DAY;
 
 /// Expired records one purge removes at most, so a purge fits in a request.
 pub const PURGE_BATCH: usize = 500;

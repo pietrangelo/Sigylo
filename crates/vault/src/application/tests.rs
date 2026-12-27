@@ -470,7 +470,7 @@ mod ceilings {
         let w = World::default();
         let relay = w.relay();
         let id = block_on(relay.deposit(sealed(1), BURN, Lifetime::ONE_DAY, None)).unwrap().id;
-        pretend(&w, Usage { writes: STORING_WRITES_PER_DAY, ..w.usage() });
+        pretend(&w, Usage { storing_writes: STORING_WRITES_PER_DAY, ..w.usage() });
         assert_eq!(block_on(relay.deposit(sealed(2), KEEP, Lifetime::ONE_DAY, None)), Err(CustodyError::StorageFull));
         assert_eq!(block_on(relay.post_request(key(), Lifetime::ONE_DAY)), Err(CustodyError::StorageFull));
         assert_eq!(block_on(relay.open(&id)).unwrap().payload, sealed(1));
@@ -491,13 +491,59 @@ mod ceilings {
     }
 
     #[test]
+    fn only_what_stores_counts_as_storing() {
+        let w = World::default();
+        let relay = w.relay();
+        let start = w.kv.writes.get();
+        let burned = block_on(relay.deposit(sealed(1), BURN, Lifetime::ONE_DAY, None)).unwrap().id;
+        let revoked = block_on(relay.deposit(sealed(2), KEEP, Lifetime::ONE_DAY, Some(&token(1)))).unwrap().id;
+        block_on(relay.post_request(key(), Lifetime::MIN)).unwrap();
+        deposit_file(&relay, KEEP);
+        let stored = w.usage();
+        assert_eq!(u64::from(stored.storing_writes), w.kv.writes.get() - start);
+        assert_eq!(stored.writes, stored.storing_writes);
+        block_on(relay.open(&burned)).unwrap();
+        block_on(relay.revoke(&revoked, &token(1))).unwrap();
+        w.advance(Lifetime::MIN.seconds() + GARBAGE_GRACE_SECONDS);
+        assert_eq!(block_on(relay.purge_expired()).unwrap(), 1, "the request");
+        block_on(relay.collect_garbage(|| true)).unwrap();
+        let undone = w.usage();
+        assert_eq!(undone.storing_writes, stored.storing_writes);
+        assert_eq!(u64::from(undone.writes), w.kv.writes.get() - start);
+        assert!(undone.writes > stored.writes);
+    }
+
+    #[test]
+    fn cleaning_up_never_refuses_a_secret() {
+        // Chunks and requests stop at four fifths of the day's storing, and
+        // the last fifth is for envelopes: the rows it takes to clean up
+        // what the flood stored must not eat it.
+        let w = World::default();
+        let relay = w.relay();
+        for _ in 0..40 {
+            block_on(relay.post_request(key(), Lifetime::MIN)).unwrap();
+        }
+        let posted = block_on(relay.post_request(key(), Lifetime::ONE_DAY)).unwrap().id;
+        // The flood spent all but the last row it may, twice over with what
+        // was opened, burned and cleaned up today.
+        let cheap = STORING_WRITES_PER_DAY - DEPOSIT_WRITES_RESERVE;
+        pretend(&w, Usage { storing_writes: cheap, writes: STORING_WRITES_PER_DAY - 40, ..w.usage() });
+        w.advance(Lifetime::MIN.seconds());
+        assert_eq!(block_on(relay.purge_expired()).unwrap(), 40);
+        assert!(w.usage().writes > STORING_WRITES_PER_DAY);
+        assert_eq!(block_on(relay.post_request(key(), Lifetime::ONE_DAY)), Err(CustodyError::StorageFull));
+        envelopes_still_go_in(&relay, posted);
+    }
+
+    #[test]
     fn past_the_teardown_budget_cleaning_waits_for_tomorrow_and_opening_still_works() {
         let w = World::default();
         let relay = w.relay();
         let id = block_on(relay.deposit(sealed(1), BURN, Lifetime::ONE_DAY, None)).unwrap().id;
         block_on(relay.deposit(sealed(2), KEEP, Lifetime::MIN, None)).unwrap();
         w.advance(Lifetime::MIN.seconds());
-        pretend(&w, Usage { writes: TEARDOWN_WRITES_PER_DAY, ..w.usage() });
+        let stored = w.usage().storing_writes;
+        pretend(&w, Usage { writes: stored + TEARDOWN_WRITES_PER_DAY, ..w.usage() });
         let before = w.kv.writes.get();
         assert_eq!(block_on(relay.purge_expired()).unwrap(), 0);
         w.advance(GARBAGE_GRACE_SECONDS);
@@ -506,6 +552,17 @@ mod ceilings {
         assert_eq!(block_on(relay.open(&id)).unwrap().payload, sealed(1));
         w.clock.advance(86_400 - w.clock.0.get().rem_euclid(86_400));
         w.assert_empty();
+    }
+
+    #[test]
+    fn a_full_day_of_storing_leaves_cleaning_up_a_budget_of_its_own() {
+        let w = World::default();
+        let relay = w.relay();
+        block_on(relay.deposit(sealed(1), KEEP, Lifetime::MIN, None)).unwrap();
+        w.advance(Lifetime::MIN.seconds());
+        let full = STORING_WRITES_PER_DAY;
+        pretend(&w, Usage { storing_writes: full, writes: full + TEARDOWN_WRITES_PER_DAY - 1, ..w.usage() });
+        assert_eq!(block_on(relay.purge_expired()).unwrap(), 1);
     }
 
     #[test]
@@ -621,7 +678,7 @@ mod ceilings {
         let relay = w.relay();
         let file = pending_file(&relay);
         let posted = block_on(relay.post_request(key(), Lifetime::ONE_DAY)).unwrap().id;
-        pretend(&w, Usage { writes: STORING_WRITES_PER_DAY - DEPOSIT_WRITES_RESERVE, ..w.usage() });
+        pretend(&w, Usage { storing_writes: STORING_WRITES_PER_DAY - DEPOSIT_WRITES_RESERVE, ..w.usage() });
         assert_eq!(block_on(relay.post_request(key(), Lifetime::ONE_DAY)), Err(CustodyError::StorageFull));
         assert_eq!(block_on(relay.put_chunk(&file, at(0), chunk(1, MIN_CHUNK_LEN))), Err(CustodyError::StorageFull));
         envelopes_still_go_in(&relay, posted);
@@ -637,6 +694,32 @@ mod ceilings {
         assert_eq!(block_on(relay.post_request(key(), Lifetime::ONE_DAY)), Err(CustodyError::StorageFull));
         assert_eq!(block_on(relay.put_chunk(&file, at(0), chunk(1, MIN_CHUNK_LEN))), Err(CustodyError::StorageFull));
         envelopes_still_go_in(&relay, posted);
+    }
+
+    /// The usage record as version 2 wrote it: no count of storing rows.
+    fn second_version(usage: Usage) -> Vec<u8> {
+        let mut bytes = first_version(usage);
+        bytes[0] = 2;
+        bytes.extend_from_slice(&usage.requests.to_be_bytes());
+        bytes.extend_from_slice(&usage.request_writes.to_be_bytes());
+        bytes
+    }
+
+    #[test]
+    fn the_day_of_the_upgrade_counts_every_row_so_far_as_storing() {
+        let w = World::default();
+        let relay = w.relay();
+        let id = block_on(relay.deposit(sealed(1), BURN, Lifetime::ONE_DAY, None)).unwrap().id;
+        block_on(relay.open(&id)).unwrap();
+        let held = w.usage();
+        assert!(held.writes > held.storing_writes);
+        w.kv.tamper(keys::USAGE, second_version(held));
+        // The stricter reading: that day's limits are no looser than before.
+        assert_eq!(w.usage(), Usage { storing_writes: held.writes, ..held });
+        w.clock.advance(86_400 - w.clock.0.get().rem_euclid(86_400));
+        block_on(relay.deposit(sealed(1), BURN, Lifetime::ONE_DAY, None)).unwrap();
+        assert_eq!(w.usage().storing_writes, w.usage().writes);
+        w.assert_empty();
     }
 
     /// The usage record as version 1 wrote it: no request counters.

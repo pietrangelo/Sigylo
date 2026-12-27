@@ -5,8 +5,6 @@
 
 use access::Budget;
 
-use super::limits::TEARDOWN_WRITES_PER_DAY;
-
 /// What an account weighs in [`ACCOUNT_BYTES_CEILING`].
 pub const ACCOUNT_COST: u64 = 512;
 /// Accounts alone. Accounts do not expire, so they have a ceiling of their
@@ -36,7 +34,8 @@ pub const SESSIONS_PER_DAY: u32 = SESSION_ROWS_PER_DAY.div_ceil(SESSION_OPEN_ROW
 /// live ones were opened over two UTC days at most: the ceiling holds two
 /// days of sessions, and the day's [`SESSION_ROWS_PER_DAY`] always stops a
 /// flood of sign-ins before it, so self-registered accounts can never fill
-/// it and lock everyone else out.
+/// it and lock everyone else out for the 12 hours their sessions last. The
+/// day's rows are what such a flood can still use up.
 pub const SESSION_BYTES_CEILING: u64 = 96 * 1024 * 1024;
 const _: () = assert!(SESSION_BYTES_CEILING >= 2 * SESSIONS_PER_DAY as u64 * SESSION_COST);
 const _: () = assert!(KEYRING_GROWTH_BYTES_PER_DAY as u64 * 13 <= KEYRING_BYTES_CEILING);
@@ -117,10 +116,14 @@ pub const ATTEMPT_LIMIT_CEILING: u16 = 1000;
 /// writes or registrations cannot stop sign-in. Rows past the 50 million a
 /// month included cost $1 per million: together with keyrings and enrolls,
 /// the accounts object adds at most about 2 million rows a day to the
-/// custody vault's 2 million.
+/// custody vault's 2 million. Known limit: the allowance is one for all
+/// accounts, so a flood that spends it (some 16 hours of one IPv6 /48 at the
+/// relay's address limits) stops every sign-in until midnight. A share per
+/// account would not help, as an attacker registers as many as it takes.
 pub const SESSION_ROWS_PER_DAY: u32 = 1_000_000;
 /// Keyring rows written in one day past which no keyring is written, even
-/// one no larger than before, until the next.
+/// one no larger than before, until the next. Known limit: one allowance for
+/// all accounts, as for sessions (some 7 hours of one IPv6 /48).
 pub const KEYRING_ROWS_PER_DAY: u32 = 250_000;
 /// Accounts created in one day past which registration waits for the next:
 /// filling [`ACCOUNT_BYTES_CEILING`] for good takes 13 days or more.
@@ -128,6 +131,6 @@ pub const ENROLLS_PER_DAY: u32 = 10_000;
 const _: () = assert!(ENROLLS_PER_DAY as u64 * ACCOUNT_COST * 13 <= ACCOUNT_BYTES_CEILING);
 /// Rows written in one day past which purging waits for the next day.
 /// Closing a session or an account never waits.
-pub const ACCOUNT_TEARDOWN_ROWS_PER_DAY: u32 = TEARDOWN_WRITES_PER_DAY;
+pub const ACCOUNT_TEARDOWN_ROWS_PER_DAY: u32 = 2_000_000;
 /// Batches of expired sessions one purge removes at most.
 pub const ACCOUNT_PURGE_BATCHES: usize = 10;

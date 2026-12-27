@@ -74,13 +74,15 @@ enum Filing {
 }
 
 impl Filing {
-    /// Whether today's writes leave room for this kind.
+    /// Whether today's storing leaves room for this kind. Rows written to
+    /// open, burn or clean up do not count: tearing down what a flood of the
+    /// cheap kinds stored must not eat the reserve kept from it.
     fn writes_left(self, usage: &Usage) -> bool {
         match self {
-            Self::Envelope => usage.writes < STORING_WRITES_PER_DAY,
-            Self::Chunk => usage.writes < STORING_WRITES_PER_DAY - DEPOSIT_WRITES_RESERVE,
+            Self::Envelope => usage.storing_writes < STORING_WRITES_PER_DAY,
+            Self::Chunk => usage.storing_writes < STORING_WRITES_PER_DAY - DEPOSIT_WRITES_RESERVE,
             Self::Request => {
-                usage.writes < STORING_WRITES_PER_DAY - DEPOSIT_WRITES_RESERVE
+                usage.storing_writes < STORING_WRITES_PER_DAY - DEPOSIT_WRITES_RESERVE
                     && usage.request_writes < REQUEST_ROWS_PER_DAY
             }
         }
@@ -155,19 +157,44 @@ impl<K: KeyValue> Ledger<K> {
             usage.day = day(now);
             usage.writes = 0;
             usage.request_writes = 0;
+            usage.storing_writes = 0;
         }
         Ok(usage)
     }
 
+    /// Runs one atomic step that opens, burns or cleans up: its rows never
+    /// count against what may still be stored today.
+    fn step<T>(&self, now: UnixTime, f: impl FnOnce(&mut Usage) -> Result<T, CustodyError>) -> Result<T, CustodyError> {
+        self.counted(now, false, f)
+    }
+
+    /// Runs one atomic step that stores something.
+    fn storing_step<T>(
+        &self,
+        now: UnixTime,
+        f: impl FnOnce(&mut Usage) -> Result<T, CustodyError>,
+    ) -> Result<T, CustodyError> {
+        self.counted(now, true, f)
+    }
+
     /// Runs one atomic step. If it wrote anything, the usage it updated is
     /// written too, counting its own write.
-    fn step<T>(&self, now: UnixTime, f: impl FnOnce(&mut Usage) -> Result<T, CustodyError>) -> Result<T, CustodyError> {
+    fn counted<T>(
+        &self,
+        now: UnixTime,
+        stores: bool,
+        f: impl FnOnce(&mut Usage) -> Result<T, CustodyError>,
+    ) -> Result<T, CustodyError> {
         self.kv.atomically(|| {
             self.writes.set(0);
             let mut usage = self.usage(now)?;
             let out = f(&mut usage)?;
             if self.writes.get() > 0 {
-                usage.writes = usage.writes.saturating_add(self.writes.get() + 1);
+                let rows = self.writes.get() + 1;
+                usage.writes = usage.writes.saturating_add(rows);
+                if stores {
+                    usage.storing_writes = usage.storing_writes.saturating_add(rows);
+                }
                 self.kv.put(keys::USAGE, &usage.encode())?;
             }
             Ok(out)
@@ -323,7 +350,7 @@ impl<K: KeyValue> Ledger<K> {
     pub fn reserve_payload(&self, now: UnixTime, stored: Stored) -> Result<(), CustodyError> {
         // Two records: the reservation now, the deposit once it is filed.
         self.check_room(now, Filing::Envelope, u64::from(stored.len), 2)?;
-        self.step(now, |usage| {
+        self.storing_step(now, |usage| {
             Self::ensure_room(usage, Filing::Envelope, u64::from(stored.len), 2)?;
             self.add_garbage(usage, stored, after(now, RESERVATION_SECONDS))?;
             usage.object_bytes += u64::from(stored.len);
@@ -333,12 +360,14 @@ impl<K: KeyValue> Ledger<K> {
 
     /// Files a deposit whose payload was reserved and is in the store.
     pub fn deposit(&self, now: UnixTime, entry: &Entry) -> Result<UnixTime, CustodyError> {
-        self.step(now, |usage| self.insert_deposit(usage, now, &entry.id, entry))
+        self.storing_step(now, |usage| self.insert_deposit(usage, now, &entry.id, entry))
     }
 
-    /// Whether today's writes leave room for cleaning up (see [`TEARDOWN_WRITES_PER_DAY`]).
+    /// Whether today's writes, storing apart, leave room for cleaning up
+    /// (see [`TEARDOWN_WRITES_PER_DAY`]).
     fn may_tear_down(&self, now: UnixTime) -> Result<bool, CustodyError> {
-        Ok(self.usage(now)?.writes < TEARDOWN_WRITES_PER_DAY)
+        let usage = self.usage(now)?;
+        Ok(usage.writes.saturating_sub(usage.storing_writes) < TEARDOWN_WRITES_PER_DAY)
     }
 
     /// Whether the deposit can be opened, and where its payload is. Writes nothing.
@@ -407,7 +436,7 @@ impl<K: KeyValue> Ledger<K> {
             return Ok(false);
         }
         self.check_room(now, Filing::Chunk, u64::from(len), 1)?;
-        self.step(now, |usage| {
+        self.storing_step(now, |usage| {
             if !takes(self.deposit_record(id)?) {
                 return Ok(false);
             }
@@ -427,7 +456,7 @@ impl<K: KeyValue> Ledger<K> {
         object: &ObjectName,
         len: u32,
     ) -> Result<bool, CustodyError> {
-        self.step(now, |usage| {
+        self.storing_step(now, |usage| {
             let Some(entry) = self.read(&keys::object(object), GarbageEntry::decode)? else { return Ok(false) };
             let stale = after(now, RESERVATION_SECONDS - RESERVATION_FRESH_SECONDS);
             if entry.len != len || entry.due <= stale {
@@ -541,7 +570,7 @@ impl<K: KeyValue> Ledger<K> {
 
     pub fn post_request(&self, now: UnixTime, request: &NewRequest) -> Result<UnixTime, CustodyError> {
         self.check_room(now, Filing::Request, 0, 1)?;
-        self.step(now, |usage| {
+        self.storing_step(now, |usage| {
             if let Some(old) = self.request_record(&request.id)? {
                 if old.expires_at > now {
                     return Err(CustodyError::AlreadyExists);
@@ -572,7 +601,7 @@ impl<K: KeyValue> Ledger<K> {
     /// Consumes the live request `entry.id` and files `entry` in its inbox,
     /// in one step. `None` when there was no live request.
     pub fn answer_request(&self, now: UnixTime, entry: &Entry) -> Result<Option<Receipt>, CustodyError> {
-        self.step(now, |usage| {
+        self.storing_step(now, |usage| {
             let Some(request) = self.request_record(&entry.id)?.filter(|r| r.expires_at > now) else {
                 return Ok(None);
             };

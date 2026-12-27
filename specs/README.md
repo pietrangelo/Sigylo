@@ -10,6 +10,7 @@ and by replaying their traces against the real Rust code.
 | `custody_r2_gc.qnt` | vault Durable Object, R2 `sigylo-chunks`, garbage cron | done |
 | `pq_request_handshake.qnt` | request mode: key on the relay, the answer's hand-off into the inbox, the sender's client | done |
 | `accounts_volatile_do.qnt` | `SigyloAccounts`: the account, keyring and sessions in storage against the OPAQUE logins and attempt counters in memory | done |
+| `daily_budgets.qnt` | the custody vault's daily row budgets: what a flood spends, and whether cleaning up can refuse a secret | done |
 
 Cryptography is out of scope: keys, digests, tokens and payloads are plain
 identifiers. The models check who may see what, when, and that nothing is
@@ -24,7 +25,7 @@ npm ci --ignore-scripts          # Quint 0.35.0, pinned by package-lock.json
 ./check.sh accounts_volatile_do   # one model only (CI runs one job per model)
 ./check.sh --verify               # and Apalache (needs a JVM; downloads Apalache once)
 ./gen_traces.sh                   # rewrites traces/<model>/*.itf.json
-cargo test -p vault --test mbt_custody_r2_gc --test mbt_pq_request_handshake --test spec_constants
+cargo test -p vault --test mbt_custody_r2_gc --test mbt_pq_request_handshake --test spec_constants --test spec_budgets
 cargo test -p access-adapters --test mbt_accounts_volatile_do
 ```
 
@@ -148,7 +149,8 @@ discarded: `stale_chunk_refused`).
   R2 faults and one restart per run; `custody_r2_gc_small` and
   `custody_r2_gc_tiny` are smaller still for Apalache.
 - Ceilings, daily write budgets and the request flow are left out (the
-  request flow is `pq_request_handshake.qnt`).
+  budgets are `daily_budgets.qnt`, the request flow
+  `pq_request_handshake.qnt`).
 - A restart drops every call in flight and every deletion queued after a
   reply; a PUT already sent may still land. A DELETE cut short is modelled
   as never sent (sending it later deletes only garbage, whose names are
@@ -451,3 +453,57 @@ The replay catches five bugs injected into the Rust code:
   and `accounts.rs` cover them.
 - A hostile Worker may serve an old keyring. Its writes still go through
   the object's version check.
+
+## `daily_budgets.qnt`
+
+A Durable Object bills every row it writes, so the vault stops storing after
+a million rows a day, keeps the last fifth for envelopes (plain secrets,
+answers, file manifests) and gives cleaning up a budget of its own. Every
+action is one `Ledger` step and costs exactly the rows that step writes.
+`expire` is a free choice instead of a clock, and byte and record ceilings
+are left out. The instances scale the budgets down by 5,000 so that a run
+crosses them; `crates/vault/tests/spec_budgets.rs` checks the row cost of
+every step on the real ledger, and that the budgets keep their proportions.
+
+| | Property | What it rules out |
+|---|---|---|
+| D1 | `reserveIsForEnvelopes` | a deposit or an answer refused for the day's rows although envelopes have not spent the reserve themselves |
+| D2 | `requestsBounded` | requests past their own daily budget |
+| D3 | `cleaningBounded` | a backlog of expiries running up the bill |
+| D4 | `storingPaysForUndoing` | anything whose undoing costs more rows than storing it did, so that a day of cleaning could fall behind a day of storing |
+| D5 | `usageIsExact` | a usage record that miscounts the rows really written |
+
+Profiles: `stepFlood` (chunks and requests alone, expiring as they go),
+`stepBurn` (files burned chunk by chunk, each collected on its own: D4 has no
+row to spare there), `stepDay` (`step` without midnight). Apalache explores
+`step`: every property holds on `daily_budgets_small` up to 5 steps (about 2
+minutes; 8 did not finish in 10).
+
+### Finding (2026-12-25), fixed in the ledger
+
+One counter took every row of the day, and the storing limits looked at it.
+Chunks and requests stopped at four fifths, but tearing down what they had
+stored went on counting, past the reserve and up to refusing every deposit
+and answer until midnight. A day also started with the cleaning of the one
+before: 5,000 ten-chunk files expiring took a quarter of it. Now the usage
+record counts storing rows apart, and only those limit storing
+(`m1_oneCounter` is the old code).
+
+### Known limit
+
+`K_envelopeFlood`: envelopes share one budget, worldwide. Whoever deposits
+enough of them refuses everybody's until midnight UTC (about 7 hours of one
+IPv6 /48 at the relay's address limits). Opening, burning and revoking go on.
+The accounts object has the same limit on sign-ins and keyring writes
+(`crates/vault/src/core/account_limits.rs`).
+
+### Mutants
+
+| Mutant | Bug | Caught by |
+|---|---|---|
+| m1 | every row of the day counts as storing (the code before the fix) | D1 |
+| m2 | chunks and requests may use the reserve | D1 |
+| m3 | requests without their own budget | D2 |
+| m4 | cleaning up without a budget | D3 |
+| m5 | claiming a file always rewrites its expiry | D4 |
+| m6 | a cleaning step that does not count its usage record | D5 |

@@ -4,8 +4,8 @@
 # properties are about (so none holds vacuously), the known limits, and
 # that every mutant in *_mutants.qnt is caught.
 #   ./check.sh [--verify] [model...]
-# The models are custody_r2_gc, pq_request_handshake, accounts_volatile_do
-# (all by default). With --verify, also runs Apalache (bounded model
+# The models are custody_r2_gc, pq_request_handshake, accounts_volatile_do,
+# daily_budgets (all by default). With --verify, also runs Apalache (bounded model
 # checking, needs a JVM).
 set -uo pipefail
 cd "$(dirname "$0")"
@@ -22,7 +22,7 @@ MODELS=()
 for arg in "$@"; do
   if [ "$arg" = --verify ]; then VERIFY=1; else MODELS+=("$arg"); fi
 done
-[ ${#MODELS[@]} -gt 0 ] || MODELS=(custody_r2_gc pq_request_handshake accounts_volatile_do)
+[ ${#MODELS[@]} -gt 0 ] || MODELS=(custody_r2_gc pq_request_handshake accounts_volatile_do daily_budgets)
 
 run() { # main step invariant [file [samples]] -> prints ok | violation | error
   local out
@@ -186,9 +186,49 @@ if [ $VERIFY = 1 ]; then
 fi
 }
 
+daily_budgets() {
+B=daily_budgets.qnt
+echo "== daily_budgets: typecheck"
+typecheck daily_budgets
+
+echo "== daily_budgets: properties hold ($SAMPLES runs of $STEPS steps each)"
+for main in daily_budgets_main daily_budgets_small; do
+  for step in stepFlood stepBurn stepDay step; do
+    expect ok "$(run "$main" "$step" all_properties $B)" "$main $step"
+  done
+done
+
+echo "== scenarios are reached"
+for triple in main:stepFlood:W_floodStopsShort main:stepFlood:W_requestsRefused main:stepBurn:W_openPastBudget \
+  main:stepBurn:W_noRowToSpare small:stepFlood:W_cleaningWaits; do
+  IFS=: read -r main step witness <<<"$triple"
+  expect violation "$(run "daily_budgets_$main" "$step" "$witness" $B "$HUNT")" "$witness"
+done
+
+echo "== known limit: a flood of envelopes refuses everybody's until midnight"
+expect violation "$(run daily_budgets_main stepBurn K_envelopeFlood $B "$HUNT")" K_envelopeFlood
+
+echo "== mutants are caught"
+for triple in m1_oneCounter:D1_reserveIsForEnvelopes m2_noReserve:D1_reserveIsForEnvelopes \
+  m3_noRequestBudget:D2_requestsBounded m4_noTeardownBudget:D3_cleaningBounded \
+  m5_claimAlwaysReindexes:D4_storingPaysForUndoing m6_usageRowUncounted:D5_usageIsExact; do
+  m=${triple%%:*}; inv=${triple##*:}; got=ok
+  for step in stepFlood stepBurn stepDay; do
+    got=$(run "$m" "$step" "$inv" daily_budgets_mutants.qnt "$HUNT")
+    [ "$got" = violation ] && break
+  done
+  expect violation "$got" "$m breaks $inv"
+done
+
+if [ $VERIFY = 1 ]; then
+  echo "== daily_budgets: Apalache, every property up to ${DEPTH:-5} steps"
+  verify $B daily_budgets_small 5
+fi
+}
+
 for model in "${MODELS[@]}"; do
   case $model in
-    custody_r2_gc|pq_request_handshake|accounts_volatile_do) "$model" ;;
+    custody_r2_gc|pq_request_handshake|accounts_volatile_do|daily_budgets) "$model" ;;
     *) echo "unknown model $model" >&2; exit 2 ;;
   esac
 done

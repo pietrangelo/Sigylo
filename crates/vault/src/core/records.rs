@@ -212,9 +212,12 @@ impl GarbageEntry {
     }
 }
 
-/// The usage record's layout. Version 1 had no request counters; it still
-/// reads, with both at zero, and is written back as version 2.
-const USAGE_VERSION: u8 = 2;
+/// The usage record's layout. Older records still read, and are written back
+/// as version 3: version 1 had no request counters (read as zero), and
+/// neither it nor version 2 told storing rows apart (read as all of the
+/// day's, so its limits are never looser than they were).
+const USAGE_VERSION: u8 = 3;
+const USAGE_SECOND_VERSION: u8 = 2;
 const USAGE_FIRST_VERSION: u8 = 1;
 
 /// What the vault holds, kept up to date by every write so that checking the
@@ -225,19 +228,23 @@ pub struct Usage {
     pub object_bytes: u64,
     /// Deposits, requests and garbage entries.
     pub records: u64,
-    /// The day (days since the epoch) `writes` and `request_writes` count.
+    /// The day (days since the epoch) the `writes` below count.
     pub day: u32,
+    /// Every row written today: storing, opening, burning and cleaning up.
     pub writes: u32,
     /// Live request records, out of `records`. Requests filed before this
     /// counter existed are not in it, so it only ever decreases saturating.
     pub requests: u64,
-    /// Rows written today by storing requests, out of `writes`.
+    /// Rows written today by storing requests, out of `storing_writes`.
     pub request_writes: u32,
+    /// Rows written today by the steps that store something, out of
+    /// `writes`: what the storing limits look at.
+    pub storing_writes: u32,
 }
 
 impl Usage {
     pub fn encode(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(37);
+        let mut out = Vec::with_capacity(41);
         out.push(USAGE_VERSION);
         out.extend_from_slice(&self.object_bytes.to_be_bytes());
         out.extend_from_slice(&self.records.to_be_bytes());
@@ -245,21 +252,23 @@ impl Usage {
         out.extend_from_slice(&self.writes.to_be_bytes());
         out.extend_from_slice(&self.requests.to_be_bytes());
         out.extend_from_slice(&self.request_writes.to_be_bytes());
+        out.extend_from_slice(&self.storing_writes.to_be_bytes());
         out
     }
 
     pub fn decode(bytes: &[u8]) -> Option<Self> {
         let mut r = Reader(bytes);
         let version = r.byte()?;
-        if version != USAGE_VERSION && version != USAGE_FIRST_VERSION {
+        if !(USAGE_FIRST_VERSION..=USAGE_VERSION).contains(&version) {
             return None;
         }
         let mut usage =
             Self { object_bytes: r.u64()?, records: r.u64()?, day: r.u32()?, writes: r.u32()?, ..Self::default() };
-        if version == USAGE_VERSION {
+        if version >= USAGE_SECOND_VERSION {
             usage.requests = r.u64()?;
             usage.request_writes = r.u32()?;
         }
+        usage.storing_writes = if version >= USAGE_VERSION { r.u32()? } else { usage.writes };
         r.end()?;
         Some(usage)
     }
@@ -376,9 +385,34 @@ mod tests {
         assert_eq!(RequestRecord::decode(&request().encode()), Some(request()));
         let entry = GarbageEntry { due: UnixTime(12), len: 345 };
         assert_eq!(GarbageEntry::decode(&entry.encode()), Some(entry));
-        let usage =
-            Usage { object_bytes: 1 << 40, records: 77, day: 20_000, writes: 99, requests: 5, request_writes: 15 };
+        let usage = Usage {
+            object_bytes: 1 << 40,
+            records: 77,
+            day: 20_000,
+            writes: 99,
+            requests: 5,
+            request_writes: 15,
+            storing_writes: 60,
+        };
         assert_eq!(Usage::decode(&usage.encode()), Some(usage));
+    }
+
+    /// The usage record as version 2 wrote it, before storing rows were
+    /// counted apart.
+    #[test]
+    fn a_second_version_usage_record_reads_every_row_as_storing() {
+        let mut bytes = first_version_usage();
+        bytes[0] = 2;
+        bytes.extend_from_slice(&5u64.to_be_bytes());
+        bytes.extend_from_slice(&15u32.to_be_bytes());
+        let usage = Usage::decode(&bytes).unwrap();
+        assert_eq!((usage.requests, usage.request_writes), (5, 15));
+        assert_eq!((usage.writes, usage.storing_writes), (99, 99));
+        for cut in 0..bytes.len() {
+            assert_eq!(Usage::decode(&bytes[..cut]), None);
+        }
+        bytes.push(0);
+        assert_eq!(Usage::decode(&bytes), None);
     }
 
     /// The usage record as version 1 wrote it, before requests had counters
@@ -395,11 +429,18 @@ mod tests {
     #[test]
     fn a_first_version_usage_record_reads_with_no_requests_counted() {
         let usage = Usage::decode(&first_version_usage()).unwrap();
-        let expected =
-            Usage { object_bytes: 1 << 40, records: 77, day: 20_000, writes: 99, requests: 0, request_writes: 0 };
+        let expected = Usage {
+            object_bytes: 1 << 40,
+            records: 77,
+            day: 20_000,
+            writes: 99,
+            requests: 0,
+            request_writes: 0,
+            storing_writes: 99,
+        };
         assert_eq!(usage, expected);
         // Written back, it takes the current version.
-        assert_eq!(usage.encode()[0], 2);
+        assert_eq!(usage.encode()[0], 3);
     }
 
     #[test]
@@ -435,15 +476,18 @@ mod tests {
         assert_eq!(bytes.len(), 31 + 32 + 32 + 1 + 3 * (1 + 20));
         assert_eq!(request().encode().len(), 1 + 8 + 16 + 1216);
         assert_eq!(GarbageEntry { due: UnixTime(1), len: 2 }.encode(), [1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2]);
-        let usage = Usage { object_bytes: 1, records: 2, day: 3, writes: 4, requests: 5, request_writes: 6 }.encode();
-        assert_eq!(usage[0], 2);
+        let usage =
+            Usage { object_bytes: 1, records: 2, day: 3, writes: 4, requests: 5, request_writes: 6, storing_writes: 7 }
+                .encode();
+        assert_eq!(usage[0], 3);
         assert_eq!(usage[1..9], 1u64.to_be_bytes());
         assert_eq!(usage[9..17], 2u64.to_be_bytes());
         assert_eq!(usage[17..21], 3u32.to_be_bytes());
         assert_eq!(usage[21..25], 4u32.to_be_bytes());
         assert_eq!(usage[25..33], 5u64.to_be_bytes());
         assert_eq!(usage[33..37], 6u32.to_be_bytes());
-        assert_eq!(usage.len(), 37);
+        assert_eq!(usage[37..41], 7u32.to_be_bytes());
+        assert_eq!(usage.len(), 41);
     }
 
     mod adversary {
@@ -471,7 +515,7 @@ mod tests {
             let current = Usage::default().encode();
             let first = first_version_usage();
             for cut in 0..current.len() {
-                assert_eq!(Usage::decode(&current[..cut]), None, "version 2 cut to {cut}");
+                assert_eq!(Usage::decode(&current[..cut]), None, "version 3 cut to {cut}");
             }
             for cut in 0..first.len() {
                 assert_eq!(Usage::decode(&first[..cut]), None, "version 1 cut to {cut}");
@@ -484,7 +528,7 @@ mod tests {
             let mut relabelled = current.clone();
             relabelled[0] = 1;
             assert_eq!(Usage::decode(&relabelled), None);
-            for version in [0, 3, 0xFF] {
+            for version in [0, 2, 4, 0xFF] {
                 let mut bad = current.clone();
                 bad[0] = version;
                 assert_eq!(Usage::decode(&bad), None, "version {version}");
