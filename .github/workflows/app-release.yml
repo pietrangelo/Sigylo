@@ -205,7 +205,7 @@ jobs:
           out=target/installers
           rm -rf "$out" && mkdir -p "$out"
           for file in "$BUNDLE"/deb/*_"$VERSION"_*.deb "$BUNDLE"/rpm/*-"$VERSION"-*.rpm \
-            "$BUNDLE"/appimage/*_"$VERSION"_*.AppImage "$BUNDLE"/msi/*_"$VERSION"_*.msi \
+            "$BUNDLE"/msi/*_"$VERSION"_*.msi \
             "$BUNDLE"/nsis/*_"$VERSION"_*-setup.exe "$BUNDLE"/dmg/*_"$VERSION"_*.dmg; do
             cp "$file" "$out/"
           done

@@ -17,7 +17,7 @@
   },
   "bundle": {
     "active": true,
-    "targets": "all",
+    "targets": ["deb", "rpm", "app", "dmg", "msi", "nsis"],
     "category": "Utility",
     "shortDescription": "The digital seal for your secrets",
     "longDescription": "Share passwords, keys and codes: the secret is sealed on your device and the server keeps only unreadable data.",
