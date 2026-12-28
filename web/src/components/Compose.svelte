@@ -3,12 +3,13 @@
   import { MAX_FILE_LEN, resumeUpload, startUpload, type Upload } from '../lib/files';
   import { t } from '../lib/i18n';
   import { inboxLink, requestLink, revokeLink, secretLink } from '../lib/links';
+  import { onlyHere } from '../lib/page.svelte';
   import { formatExpiry, relayMessage, sealMessage } from '../lib/messages';
   import { Relay, type Retention } from '../lib/relay';
   import { Accounts } from '../lib/account';
   import { encode } from '../lib/base64url';
-  import { addSeal } from '../lib/keyring';
-  import { currentSession } from '../lib/session.svelte';
+  import { addSeal, sealCode } from '../lib/keyring';
+  import { currentSession, signedIn } from '../lib/session.svelte';
   import { linkOrigin, relayFetch } from '../lib/platform';
   import LinkBox from './LinkBox.svelte';
   import SealOptions from './SealOptions.svelte';
@@ -30,9 +31,17 @@
   let passphrase = $state('');
   let busy = $state(false);
   let error = $state('');
-  let sent: { link: string; withPass: boolean; revoke: string; expires: number; saved: boolean | null } | null = $state(null);
+  let sent: { id: Uint8Array; link: string; withPass: boolean; revoke: string; expires: number; saved: boolean | null } | null = $state(null);
   let requested: { request: string; inbox: string; expires: number } | null = $state(null);
   let expectedCode = $state('');
+  // The link to send, and the private link of a request, exist only here until copied.
+  let linkCopied = $state(false);
+  let inboxCopied = $state(false);
+
+  $effect(() => {
+    onlyHere.held = (sent !== null && !linkCopied) || (requested !== null && !inboxCopied) || pending !== null;
+    return () => (onlyHere.held = false);
+  });
 
   async function seal(event: SubmitEvent) {
     event.preventDefault();
@@ -78,7 +87,9 @@
       const receipt = result.value;
       const withPass = pass !== undefined;
       const done = async () => {
+        linkCopied = false;
         sent = {
+          id: receipt.id,
           link: secretLink(linkOrigin, receipt.id, key, withPass),
           withPass,
           revoke: revokeLink(linkOrigin, receipt.id, token),
@@ -138,8 +149,14 @@
 
   /** Signed in: keep the revocation token in the account's sealed keyring. */
   async function remember(id: Uint8Array, token: Uint8Array, expires: number) {
+    const wasSignedIn = signedIn.session !== null;
     const session = currentSession();
-    if (session === null || sent === null) return;
+    if (sent === null) return;
+    if (session === null) {
+      // The session ended while the page was open: silence would look like saved.
+      if (wasSignedIn) sent.saved = false;
+      return;
+    }
     const seal = { id: encode(id), token: encode(token), sealed: Math.floor(Date.now() / 1000), expires };
     const saved = await new Accounts(engine, relay).update(session, (k) => addSeal(k, seal));
     if (sent !== null) sent.saved = saved.ok;
@@ -163,6 +180,7 @@
         error = relayMessage(result.error);
         return;
       }
+      inboxCopied = false;
       requested = {
         request: requestLink(linkOrigin, result.value.id, fingerprint, pin),
         // The answer is filed in the private inbox, never under the public id.
@@ -179,6 +197,9 @@
   function reset() {
     abandon();
     sent = null;
+    // The next secret starts from the safe choices, not from the last one's.
+    retention = 'burn_after_reading';
+    lifetime = 86400;
   }
 
   /**
@@ -200,13 +221,13 @@
 
   {#if tab === 'send' && sent}
     <div class="stack" data-testid="sent">
-      <LinkBox label={t.shareThis} value={sent.link} testid="secret-link" />
+      <LinkBox label={t.shareThis} value={sent.link} testid="secret-link" oncopied={() => (linkCopied = true)} />
       <p class="small" data-testid="opens-with">{sent.withPass ? t.opensWithPassphrase : t.opensWithLink}</p>
       <p class="muted small">{t.expiresAt} {formatExpiry(sent.expires)}</p>
       <LinkBox label={t.keepRevoke} value={sent.revoke} testid="revoke-link" />
-      {#if sent.saved === true}<p class="success small" data-testid="saved-to-account">{t.savedToAccount}</p>{/if}
+      {#if sent.saved === true}<p class="success small" data-testid="saved-to-account">{t.savedToAccount} {t.sealCodeLabel} <span class="mono">{sealCode(encode(sent.id))}</span></p>{/if}
       {#if sent.saved === false}<p class="error small">{t.notSaved}</p>{/if}
-      <button class="secondary" onclick={reset}>{t.another}</button>
+      <button class="secondary" onclick={reset} disabled={busy} data-testid="another">{t.another}</button>
     </div>
   {:else if tab === 'send' && pending}
     <div class="stack">
@@ -217,34 +238,39 @@
     </div>
   {:else if tab === 'send'}
     <form class="stack" onsubmit={seal}>
-      <SecretField id="secret" bind:kind bind:text={secret} bind:file />
-      <SealOptions bind:retention bind:lifetime bind:passphrase />
+      <fieldset class="lock stack" disabled={busy}>
+        <SecretField id="secret" bind:kind bind:text={secret} bind:file />
+        <SealOptions bind:retention bind:lifetime bind:passphrase />
+      </fieldset>
       {#if error}<p class="error" role="alert" data-testid="seal-error">{error}</p>{/if}
       <button class="primary" type="submit" disabled={busy} data-testid="seal">{uploading ? t.uploading : busy ? t.sealing : t.seal}</button>
     </form>
   {:else if requested}
     <div class="stack" data-testid="requested">
       <LinkBox label={t.requestLink} value={requested.request} testid="request-link" />
-      <LinkBox label={t.inboxLink} value={requested.inbox} testid="inbox-link" />
-      <p class="muted small">{t.expiresAt} {formatExpiry(requested.expires)}</p>
+      <LinkBox label={t.inboxLink} value={requested.inbox} testid="inbox-link" oncopied={() => (inboxCopied = true)} />
+      <p class="muted small">{t.inboxHint}</p>
+      <p class="muted small">{t.answerUntil} {formatExpiry(requested.expires)}</p>
       <button class="secondary" onclick={() => (requested = null)} data-testid="another-request">{t.anotherRequest}</button>
     </div>
   {:else}
     <form class="stack" onsubmit={createRequest}>
       <p>{t.receiveIntro}</p>
-      <div>
-        <label for="request-lifetime">{t.lifetime}</label>
-        <select id="request-lifetime" bind:value={requestLifetime}>
-          <option value={3600}>{t.life1h}</option>
-          <option value={86400}>{t.life1d}</option>
-          <option value={604800}>{t.life7d}</option>
-        </select>
-      </div>
-      <div>
-        <label for="expected-sender">{t.expectedSenderLabel}</label>
-        <input id="expected-sender" bind:value={expectedCode} placeholder="XXXX-XXXX-XXXX-XXXX-XXXX" autocomplete="off" spellcheck="false" data-testid="expected-sender" />
-        <p class="muted small">{t.expectedSenderHint}</p>
-      </div>
+      <fieldset class="lock stack" disabled={busy}>
+        <div>
+          <label for="request-lifetime">{t.lifetime}</label>
+          <select id="request-lifetime" bind:value={requestLifetime}>
+            <option value={3600}>{t.life1h}</option>
+            <option value={86400}>{t.life1d}</option>
+            <option value={604800}>{t.life7d}</option>
+          </select>
+        </div>
+        <div>
+          <label for="expected-sender">{t.expectedSenderLabel}</label>
+          <input id="expected-sender" bind:value={expectedCode} placeholder="XXXX-XXXX-XXXX-XXXX-XXXX" autocomplete="off" spellcheck="false" data-testid="expected-sender" />
+          <p class="muted small">{t.expectedSenderHint}</p>
+        </div>
+      </fieldset>
       {#if error}<p class="error" role="alert">{error}</p>{/if}
       <button class="primary" type="submit" disabled={busy} data-testid="create-request">{t.createRequest}</button>
     </form>

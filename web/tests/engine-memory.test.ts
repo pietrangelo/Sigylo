@@ -26,7 +26,12 @@ function deadStack(): number {
   return stack.reduce((count, byte) => count + (byte === 0 ? 0 : 1), 0);
 }
 
-function leftIn(needle: Uint8Array): boolean {
+/**
+ * Whether the secret's last bytes are anywhere in memory. Its last, not all of
+ * it: the allocator writes over the start of a block as soon as it is freed.
+ */
+function leftIn(secretBytes: Uint8Array): boolean {
+  const needle = secretBytes.subarray(-16);
   const heap = new Uint8Array(memory.buffer);
   // Jump between occurrences of the first byte: the heap grows to tens of MiB with files.
   for (let i = heap.indexOf(needle[0]!); i !== -1 && i <= heap.length - needle.length; i = heap.indexOf(needle[0]!, i + 1)) {
@@ -257,6 +262,9 @@ describe('adversary: Wasm memory after use', () => {
       info?.free();
       manifest.fill(0);
       expect(leftIn(text(name)), `name after reading ${name}`).toBe(false);
+      // Nor the tail of a copy in capitals, made to look for the names of devices.
+      const capitals = name.split('.')[0]!.replace(/[a-z]/g, (c) => c.toUpperCase());
+      expect(leftIn(text(capitals).subarray(12)), `capitals after reading ${name}`).toBe(false);
     }
   });
 

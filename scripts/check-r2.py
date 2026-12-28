@@ -34,16 +34,22 @@ def rules(path):
     deleting = [rule for rule in result(path).get("rules") or [] if rule.get("deleteObjectsTransition")]
     if not deleting:
         return None
-    if len(deleting) > 1:
-        return [f"{len(deleting)} rules delete objects ({', '.join(str(rule.get('id')) for rule in deleting)}): keep only backstop"]
-    rule, problems = deleting[0], []
-    condition = rule["deleteObjectsTransition"].get("condition") or {}
-    if condition.get("type") != "Age" or condition.get("maxAge") != DAYS_8:
-        problems.append(f"rule {rule.get('id')} deletes on {condition}, not after 8 days")
-    if rule.get("enabled") is not True:
-        problems.append(f"rule {rule.get('id')} is off")
-    if (rule.get("conditions") or {}).get("prefix"):
-        problems.append(f"rule {rule.get('id')} covers only {rule['conditions']['prefix']!r}")
+    # A rule that is off does nothing. Of the others none may delete earlier,
+    # whatever its prefix, and one has to cover the whole bucket: an equal rule
+    # beside it, or a later one, changes nothing.
+    problems, whole = [], False
+    for rule in deleting:
+        if rule.get("enabled") is not True:
+            continue
+        condition = rule["deleteObjectsTransition"].get("condition") or {}
+        age = condition.get("maxAge")
+        if condition.get("type") != "Age" or age < DAYS_8:
+            problems.append(f"rule {rule.get('id')} deletes on {condition}, not after 8 days")
+        elif age == DAYS_8 and not (rule.get("conditions") or {}).get("prefix"):
+            whole = True
+    if not whole:
+        names = ", ".join(str(rule.get("id")) for rule in deleting)
+        problems.append(f"no rule that is on deletes every object after 8 days (there are: {names})")
     return problems
 
 

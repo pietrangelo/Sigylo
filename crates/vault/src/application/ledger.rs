@@ -11,6 +11,7 @@ use custody::{
     Receipt, RecipientKeyBlob, Retention, RevocationDigest, UnixTime,
 };
 
+use super::lookup::{Lookup, Swept};
 use super::ports::KeyValue;
 use crate::core::keys::{self, Kind};
 use crate::core::{
@@ -145,10 +146,14 @@ impl<K: KeyValue> Ledger<K> {
     }
 
     fn read<T>(&self, key: &str, decode: impl Fn(&[u8]) -> Option<T>) -> Result<Option<T>, CustodyError> {
-        match self.kv.get(key)? {
-            None => Ok(None),
-            Some(bytes) => decode(&bytes).map(Some).ok_or_else(|| damaged(())),
-        }
+        Lookup::of(&self.kv, key, decode)?.required()
+    }
+
+    /// Moves an index entry whose record does not read out of the way of
+    /// the clean-up. The record itself stays, and stays counted.
+    fn set_aside(&self, index_key: &str) -> Result<(), CustodyError> {
+        self.put(&keys::set_aside(index_key), &[])?;
+        self.delete(index_key)
     }
 
     fn usage(&self, now: UnixTime) -> Result<Usage, CustodyError> {
@@ -523,32 +528,63 @@ impl<K: KeyValue> Ledger<K> {
         })
     }
 
-    /// Objects due for deletion from the store. Writes nothing.
+    /// Objects due for deletion from the store. Writes nothing, unless an
+    /// entry does not read: then it only sets that aside, and fails so that
+    /// the damage is seen; the next call goes on.
     pub fn garbage(&self, now: UnixTime, limit: u16) -> Result<Vec<ObjectName>, CustodyError> {
         if !self.may_tear_down(now)? {
             return Ok(Vec::new());
         }
         let limit = usize::from(limit.min(GARBAGE_BATCH));
         let due = self.kv.range(keys::GARBAGE, &keys::garbage_bound(now), limit)?;
-        due.iter()
-            .map(|(key, _)| keys::parse_garbage(key).map(|(_, object)| object).ok_or_else(|| damaged(())))
-            .collect()
+        let named = due.iter().map(|(key, _)| Some(keys::parse_garbage(key)?.1)).collect();
+        if let Some(objects) = named {
+            return Ok(objects);
+        }
+        self.step(now, |_| {
+            let mut unreadable = due.iter().filter(|(key, _)| keys::parse_garbage(key).is_none());
+            unreadable.try_for_each(|(key, _)| self.set_aside(key))
+        })?;
+        Err(damaged(()))
     }
 
     /// Forgets objects the store has deleted; their bytes are free again.
+    /// One whose entry does not read is set aside, still counted, and the
+    /// call fails once the others are forgotten: the damage must be seen.
     pub fn forget_garbage(&self, now: UnixTime, objects: &[ObjectName]) -> Result<(), CustodyError> {
         if !self.may_tear_down(now)? {
             return Ok(());
         }
-        self.step(now, |usage| {
+        let all_read = self.step(now, |usage| {
+            let mut all_read = true;
             for object in objects {
-                if let Some(entry) = self.read(&keys::object(object), GarbageEntry::decode)? {
-                    self.drop_garbage_entry(usage, object, entry)?;
-                    usage.object_bytes = usage.object_bytes.saturating_sub(u64::from(entry.len));
+                match Lookup::of(&self.kv, &keys::object(object), GarbageEntry::decode)? {
+                    Lookup::Missing => {}
+                    Lookup::Found(entry) => {
+                        self.drop_garbage_entry(usage, object, entry)?;
+                        usage.object_bytes = usage.object_bytes.saturating_sub(u64::from(entry.len));
+                    }
+                    Lookup::Unreadable => {
+                        self.set_aside_due(now, object)?;
+                        all_read = false;
+                    }
                 }
             }
-            Ok(())
-        })
+            Ok(all_read)
+        })?;
+        if all_read { Ok(()) } else { Err(damaged(())) }
+    }
+
+    /// Sets aside the index entry of a due object whose own entry, which
+    /// says when it was due, does not read: it is among the first due ones,
+    /// or not due yet and the collector will come to it.
+    fn set_aside_due(&self, now: UnixTime, object: &ObjectName) -> Result<(), CustodyError> {
+        let due = self.kv.range(keys::GARBAGE, &keys::garbage_bound(now), usize::from(GARBAGE_BATCH))?;
+        let names_it = |key: &str| keys::parse_garbage(key).is_some_and(|(_, named)| named == *object);
+        match due.iter().find(|(key, _)| names_it(key)) {
+            Some((key, _)) => self.set_aside(key),
+            None => Ok(()),
+        }
     }
 
     /// Deletes a live deposit whose revocation digest matches, and names
@@ -612,36 +648,47 @@ impl<K: KeyValue> Ledger<K> {
     }
 
     /// Removes expired records, oldest first, in one step that looks at
-    /// [`PURGE_BATCH`] of them at most. Says how many went, and whether more
-    /// may be waiting.
-    pub fn purge_batch(&self, now: UnixTime) -> Result<(u64, bool), CustodyError> {
+    /// [`PURGE_BATCH`] of them at most. An entry whose record does not read
+    /// is set aside, so it never stops what expires after it.
+    pub fn purge_batch(&self, now: UnixTime) -> Result<Swept, CustodyError> {
         if !self.may_tear_down(now)? {
-            return Ok((0, false));
+            return Ok(Swept::default());
         }
         self.step(now, |usage| {
             let expired = self.kv.range(keys::EXPIRY, &keys::expiry_bound(now), PURGE_BATCH)?;
-            let more = expired.len() == PURGE_BATCH;
-            let mut gone = 0;
+            let mut swept = Swept { more: expired.len() == PURGE_BATCH, ..Swept::default() };
             for (key, _) in expired {
-                let (at, kind, id) = keys::parse_expiry(&key).ok_or_else(|| damaged(()))?;
+                let Some((at, kind, id)) = keys::parse_expiry(&key) else {
+                    self.set_aside(&key)?;
+                    swept.set_aside += 1;
+                    continue;
+                };
                 match kind {
-                    Kind::Deposit => match self.deposit_record(&id)? {
-                        Some(record) if record.expires_at == at => {
+                    Kind::Deposit => match Lookup::of(&self.kv, &keys::deposit(&id), DepositRecord::decode)? {
+                        Lookup::Found(record) if record.expires_at == at => {
                             self.remove_deposit(usage, now, &id, &record)?;
-                            gone += 1;
+                            swept.gone += 1;
+                        }
+                        Lookup::Unreadable => {
+                            self.set_aside(&key)?;
+                            swept.set_aside += 1;
                         }
                         _ => self.delete(&key)?,
                     },
-                    Kind::Request => match self.request_record(&id)? {
-                        Some(record) if record.expires_at == at => {
+                    Kind::Request => match Lookup::of(&self.kv, &keys::request(&id), RequestRecord::decode)? {
+                        Lookup::Found(record) if record.expires_at == at => {
                             self.remove_request(usage, &id, &record)?;
-                            gone += 1;
+                            swept.gone += 1;
+                        }
+                        Lookup::Unreadable => {
+                            self.set_aside(&key)?;
+                            swept.set_aside += 1;
                         }
                         _ => self.delete(&key)?,
                     },
                 }
             }
-            Ok((gone, more))
+            Ok(swept)
         })
     }
 

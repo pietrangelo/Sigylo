@@ -12,7 +12,7 @@ export const operator = {
 } as const;
 
 /** Date of the last change to any of these texts (ISO 8601). */
-export const LEGAL_UPDATED = '2026-12-24';
+export const LEGAL_UPDATED = '2026-12-27';
 
 export interface LegalSection {
   heading: string;
@@ -46,7 +46,8 @@ const it: LegalTexts = {
         body: [
           `Il segreto viene cifrato sul tuo dispositivo prima di partire. Noi custodiamo soltanto dati illeggibili: la chiave sta nel link, che non arriva mai ai nostri server.`,
           `Per questo non possiamo leggere, recuperare o ricostruire un segreto. Se perdi il link, il segreto è perso. Chiunque abbia il link può aprirlo: condividilo solo con chi deve riceverlo e, per i dati più delicati, aggiungi una passphrase inviata per un altro canale.`,
-          `Un segreto viene distrutto alla prima lettura o alla scadenza che hai scelto, al massimo dopo 7 giorni. Nella modalità richiesta non possiamo sapere chi ha sigillato la risposta.`,
+          `Un segreto viene distrutto alla prima lettura o, se scegli di tenerlo leggibile, alla scadenza: al massimo dopo 7 giorni. Nella modalità richiesta non possiamo sapere chi ha sigillato la risposta.`,
+          `Tutto questo vale finché la pagina che ricevi è quella che pubblichiamo: chi prendesse il controllo del nostro hosting potrebbe servirne una diversa. Se questo rischio ti riguarda, usa l'app installabile, che non scarica la pagina dalla rete.`,
         ],
       },
       {
@@ -60,7 +61,7 @@ const it: LegalTexts = {
         heading: `Segnalazioni e autorità`,
         body: [
           `Il punto di contatto unico per utenti e autorità, ai sensi del Regolamento (UE) 2022/2065 sui servizi digitali, è ${email}, in italiano o in inglese.`,
-          `Poiché non vediamo i contenuti, possiamo intervenire solo su un link preciso che ci viene segnalato: in quel caso possiamo distruggere il segreto a cui rimanda.`,
+          `Poiché non vediamo i contenuti, possiamo intervenire solo su un link preciso che ci viene segnalato: in quel caso possiamo distruggere il segreto a cui rimanda. Del link ci basta il codice che segue /s/: non mandarci ciò che viene dopo, perché è la chiave che lo apre.`,
         ],
       },
       {
@@ -115,28 +116,29 @@ const it: LegalTexts = {
       {
         heading: `Account facoltativi`,
         body: [
-          `Se crei un account conserviamo: un hash con chiave del tuo nome utente (non il nome), il record di registrazione OPAQUE (la tua password non ci arriva mai, nemmeno come hash) e il tuo portachiavi, cifrato sul tuo dispositivo con una chiave che non vediamo mai, con un contatore delle sue modifiche. Il portachiavi contiene i codici per distruggere i segreti che hai sigillato da connesso, non i link per aprirli.`,
+          `Se crei un account conserviamo: un hash con chiave del tuo nome utente (non il nome), il record di registrazione OPAQUE (la tua password non ci arriva mai, nemmeno come hash) e il tuo portachiavi, cifrato sul tuo dispositivo con una chiave che non vediamo mai, con un contatore delle sue modifiche. Il portachiavi contiene i codici per distruggere i segreti che hai sigillato da connesso, non i link per aprirli. Quando sigilli da connesso il portachiavi cambia nello stesso momento, quindi dagli orari si potrebbe collegare quel segreto al tuo account: per non lasciare questa traccia, sigilla senza accedere.`,
           `Mentre sei connesso conserviamo un'impronta con chiave (HMAC-SHA256) del codice di sessione e la sua scadenza, al massimo 12 ore; durante un accesso, per un minuto, lo stato del protocollo, solo in memoria e mai scritto su disco. L'account resta finché non lo elimini dalla pagina dell'account, che cancella tutto in una volta, salvo la cronologia di ripristino descritta più sotto.`,
           ],
         },
         {
         heading: `Sul tuo dispositivo`,
         body: [
-          `Quando rispondi a una richiesta, il browser crea la tua chiave di firma di mittente e la tiene nella memoria locale (localStorage) di sigylo.net, così il tuo codice mittente resta sempre lo stesso. Non ci viene mai inviata e non ti identifica presso di noi: in ogni risposta firmata viaggia solo la chiave pubblica, cifrata insieme al segreto, che soltanto il destinatario può leggere. Puoi cancellarla quando vuoi eliminando i dati del sito dal browser.`,
-          `Se accedi a un account, il browser annota nella stessa memoria locale il numero dell'ultima versione del tuo portachiavi che ha visto, sotto un nome ricavato dalla chiave del portachiavi e non dal tuo nome utente: così si accorge se il server gli restituisce una copia più vecchia. Non contiene sigilli e non ci viene mai inviato.`,
+          `Quando apri una richiesta per rispondere, o la pagina del tuo codice mittente, il browser crea la tua chiave di firma di mittente e la tiene nella memoria locale (localStorage) di sigylo.net, così il tuo codice mittente resta sempre lo stesso. Non ci viene mai inviata e non ti identifica presso di noi: in ogni risposta firmata viaggia solo la chiave pubblica, cifrata insieme al segreto, che soltanto il destinatario può leggere. Puoi sostituirla quando vuoi dalla pagina del tuo codice, o cancellarla eliminando i dati del sito dal browser. Nell'app installabile la stessa memoria sta nella cartella dei dati dell'app.`,
+          `Se accedi a un account, il browser annota nella stessa memoria locale il numero dell'ultima versione del tuo portachiavi che ha visto, sotto un nome ricavato dalla chiave del portachiavi e non dal tuo nome utente: così si accorge se il server gli restituisce una copia più vecchia. Non contiene sigilli e non ci viene mai inviato. Resta anche dopo la chiusura dell'account, finché non cancelli i dati del sito.`,
+          `I link che apri restano nella cronologia del browser con la loro chiave, finché non la cancelli. Un link a lettura unica già letto non apre più nulla; uno ancora leggibile sì: su un dispositivo condiviso aprilo in una finestra privata o cancella la cronologia.`,
         ],
       },
       {
         heading: `Per quanto tempo`,
         body: [
-          `I dati vengono cancellati alla prima lettura, alla revoca o alla scadenza, al massimo dopo 7 giorni. Un file a lettura unica viene cancellato pezzo per pezzo mentre lo scarichi; se il download si interrompe, ciò che resta scade entro un'ora. Ciò che è stato letto, revocato o è scaduto viene eliminato fisicamente dai nostri archivi entro circa mezz'ora. I Durable Object di Cloudflare tengono una cronologia di ripristino di 30 giorni. Per i segreti contiene solo identificativi, scadenze, regole, impronte, nomi degli oggetti e dimensioni, e le chiavi pubbliche delle richieste, non i dati cifrati, che stanno su R2. Per gli account contiene l'hash con chiave del tuo nome utente, il record OPAQUE, il portachiavi cifrato, le impronte delle sessioni e le loro scadenze (da cui si ricava l'ora di accesso), che restano recuperabili per 30 giorni anche dopo l'uscita e dopo la chiusura dell'account.`,
+          `I dati vengono cancellati alla prima lettura (se il segreto è a lettura unica), alla revoca o alla scadenza, al massimo dopo 7 giorni. Un file a lettura unica viene cancellato pezzo per pezzo mentre lo scarichi; se il download si interrompe, ciò che resta scade entro un'ora. Ciò che è stato letto, revocato o è scaduto non si può più aprire da subito e di norma viene eliminato fisicamente dai nostri archivi entro circa mezz'ora. Se la pulizia ritarda, i dati cifrati spariscono comunque circa 8 giorni dopo essere stati scritti. I Durable Object di Cloudflare tengono una cronologia di ripristino di 30 giorni. Per i segreti contiene solo identificativi, scadenze, regole, impronte, nomi degli oggetti e dimensioni, e le chiavi pubbliche delle richieste, non i dati cifrati, che stanno su R2. Per gli account contiene l'hash con chiave del tuo nome utente, il record OPAQUE, il portachiavi cifrato, le impronte delle sessioni e le loro scadenze (da cui si ricava l'ora di accesso), che restano recuperabili per 30 giorni anche dopo l'uscita e dopo la chiusura dell'account.`,
         ],
       },
       {
         heading: `Dati di rete`,
         body: [
           `Per consegnare la pagina e proteggere il servizio, Cloudflare tratta il tuo indirizzo IP e i dati tecnici della richiesta. Sigylo usa l'indirizzo IP solo per limitare le richieste (30 scritture e 60 letture al minuto per indirizzo; per IPv6 per blocco /64, più 300 scritture e 600 letture al minuto per blocco /48), in memoria presso Cloudflare, senza salvarlo; i log del Worker sono disattivati. Cloudflare può conservare dati di sicurezza secondo la propria informativa.`,
-          `Per gli account limitiamo anche i tentativi di accesso (10 al minuto e 60 all'ora per account), legati all'hash dell'account e non al tuo indirizzo: li contiamo in memoria presso Cloudflare e nella memoria del nostro Durable Object, senza mai scriverli su disco: restano solo l'inizio del minuto e dell'ora in corso e il numero di tentativi, cancellati entro circa un'ora e un quarto. Dopo ogni accesso il browser tiene nella memoria locale (localStorage) di sigylo.net un pass del dispositivo, sotto un hash del nome dell'account: ai prossimi accessi da questo dispositivo i tentativi si contano a parte, così chi prova password sul tuo nome non può chiuderti fuori. Da solo non apre nulla e sparisce quando cancelli i dati del sito.`,
+          `Per gli account limitiamo anche i tentativi di accesso (10 al minuto e 60 all'ora per account), legati all'hash dell'account e non al tuo indirizzo: li contiamo in memoria presso Cloudflare e nella memoria del nostro Durable Object, senza mai scriverli su disco: restano solo l'inizio del minuto e dell'ora in corso e il numero di tentativi, cancellati entro circa un'ora e un quarto. Dopo ogni accesso il browser tiene nella memoria locale (localStorage) di sigylo.net un pass del dispositivo, sotto un hash del nome dell'account: ai prossimi accessi da questo dispositivo i tentativi si contano a parte, così chi prova password sul tuo nome non può chiuderti fuori. Vale 90 giorni, da solo non apre nulla e sparisce quando cancelli i dati del sito.`,
         ],
       },
       {
@@ -155,7 +157,7 @@ const it: LegalTexts = {
       {
         heading: `I tuoi diritti`,
         body: [
-          `Hai diritto di accesso, rettifica, cancellazione, limitazione, opposizione e portabilità (articoli 15-22 del GDPR). Poiché non conserviamo identificativi, di norma non possiamo collegare alcun dato a te (articolo 11); puoi però distruggere un segreto in qualsiasi momento con il link di revoca o aprendolo. Per ogni richiesta scrivi a ${email}.`,
+          `Hai diritto di accesso, rettifica, cancellazione, limitazione, opposizione e portabilità (articoli 15-22 del GDPR). Poiché non conserviamo identificativi, di norma non possiamo collegare alcun dato a te (articolo 11); puoi però distruggere un segreto in qualsiasi momento con il link di revoca o, se è a lettura unica, aprendolo. Per ogni richiesta scrivi a ${email}.`,
           `Se hai un account, puoi cancellarlo con tutti i suoi dati in qualsiasi momento dalla pagina dell'account; la cronologia di ripristino di Cloudflare ne conserva una copia per 30 giorni, come descritto sopra.`,
           `Puoi proporre reclamo al Garante per la protezione dei dati personali (garanteprivacy.it) o all'autorità di controllo del tuo Paese. Non prendiamo decisioni automatizzate che ti riguardano.`,
         ],
@@ -179,7 +181,8 @@ const en: LegalTexts = {
         body: [
           `Your secret is encrypted on your device before it leaves. We only keep unreadable data: the key lives in the link, which never reaches our servers.`,
           `That is why we cannot read, recover or rebuild a secret. If you lose the link, the secret is lost. Anyone holding the link can open it: share it only with the intended recipient and, for the most sensitive data, add a passphrase sent through another channel.`,
-          `A secret is destroyed at its first read or at the expiry you chose, after 7 days at most. In request mode we cannot know who sealed the answer.`,
+          `A secret is destroyed at its first read or, if you choose to keep it readable, at its expiry: after 7 days at most. In request mode we cannot know who sealed the answer.`,
+          `All this holds as long as the page you receive is the one we publish: whoever took control of our hosting could serve a different one. If that risk concerns you, use the installable app, which does not download its page from the network.`,
         ],
       },
       {
@@ -193,7 +196,7 @@ const en: LegalTexts = {
         heading: `Reports and authorities`,
         body: [
           `The single point of contact for users and authorities under Regulation (EU) 2022/2065 (Digital Services Act) is ${email}, in Italian or English.`,
-          `As we cannot see any content, we can only act on a specific link reported to us: in that case we can destroy the secret it points to.`,
+          `As we cannot see any content, we can only act on a specific link reported to us: in that case we can destroy the secret it points to. Of the link we only need the code that follows /s/: do not send us what comes after it, because that is the key that opens it.`,
         ],
       },
       {
@@ -248,28 +251,29 @@ const en: LegalTexts = {
       {
         heading: `Optional accounts`,
         body: [
-          `If you create an account we keep: a keyed hash of your username (not the name itself), the OPAQUE registration record (your password never reaches us, not even as a hash) and your keyring, encrypted on your device with a key we never see, with a counter of its changes. The keyring holds the codes to destroy the secrets you sealed while signed in, not the links that open them.`,
+          `If you create an account we keep: a keyed hash of your username (not the name itself), the OPAQUE registration record (your password never reaches us, not even as a hash) and your keyring, encrypted on your device with a key we never see, with a counter of its changes. The keyring holds the codes to destroy the secrets you sealed while signed in, not the links that open them. When you seal while signed in the keyring changes at the same moment, so the times could tie that secret to your account: to leave no such trace, seal without signing in.`,
           `While you are signed in we keep a keyed digest (HMAC-SHA256) of your session code and its expiry, 12 hours at most; during a sign-in, for one minute, the state of the protocol, in memory only and never written to disk. The account stays until you delete it from the account page, which erases everything at once, except for the recovery history described below.`,
           ],
         },
         {
         heading: `On your device`,
         body: [
-          `When you answer a request, your browser creates your sender signing key and keeps it in the local storage (localStorage) of sigylo.net, so your sender code stays the same. It is never sent to us and does not identify you to us: each signed answer carries only the public key, encrypted together with the secret, which only the recipient can read. You can delete it at any time by clearing the site data in your browser.`,
-          `If you sign in to an account, your browser notes in the same local storage the number of the latest version of your keyring it has seen, under a name derived from the keyring key and not from your username, so it notices if the server hands back an older copy. It holds no seals and is never sent to us.`,
+          `When you open a request to answer it, or the page of your sender code, your browser creates your sender signing key and keeps it in the local storage (localStorage) of sigylo.net, so your sender code stays the same. It is never sent to us and does not identify you to us: each signed answer carries only the public key, encrypted together with the secret, which only the recipient can read. You can replace it at any time from the page of your code, or delete it by clearing the site data in your browser. In the installable app the same storage is in the app's data folder.`,
+          `If you sign in to an account, your browser notes in the same local storage the number of the latest version of your keyring it has seen, under a name derived from the keyring key and not from your username, so it notices if the server hands back an older copy. It holds no seals and is never sent to us. It stays after you close the account, until you clear the site data.`,
+          `The links you open stay in your browser's history with their key, until you clear it. A read-once link that has been read opens nothing any more; one that is still readable does: on a shared device open it in a private window or clear the history.`,
         ],
       },
       {
         heading: `For how long`,
         body: [
-          `Data is deleted at the first read, on revocation or at expiry, after 7 days at most. A burn-after-reading file is deleted piece by piece as it downloads; if the download stops, what is left expires within an hour. Whatever was read, revoked or expired is physically removed from our storage within about half an hour. Cloudflare's Durable Objects keep a 30-day recovery history. For secrets it holds only identifiers, expiries, rules, digests, object names and sizes, and the public keys of requests, not the encrypted data, which lives on R2. For accounts it holds the keyed hash of your username, the OPAQUE record, the encrypted keyring, the session digests and their expiries (from which the sign-in time can be worked out), which stay recoverable for 30 days, even after signing out and after closing the account.`,
+          `Data is deleted at the first read (if the secret is read-once), on revocation or at expiry, after 7 days at most. A burn-after-reading file is deleted piece by piece as it downloads; if the download stops, what is left expires within an hour. Whatever was read, revoked or expired can no longer be opened from that moment, and is normally removed physically from our storage within about half an hour. If the clean-up is late, the encrypted data still goes about 8 days after it was written. Cloudflare's Durable Objects keep a 30-day recovery history. For secrets it holds only identifiers, expiries, rules, digests, object names and sizes, and the public keys of requests, not the encrypted data, which lives on R2. For accounts it holds the keyed hash of your username, the OPAQUE record, the encrypted keyring, the session digests and their expiries (from which the sign-in time can be worked out), which stay recoverable for 30 days, even after signing out and after closing the account.`,
         ],
       },
       {
         heading: `Network data`,
         body: [
           `To deliver the page and protect the service, Cloudflare processes your IP address and the technical data of each request. Sigylo uses the IP address only to limit requests (30 writes and 60 reads per minute per address; for IPv6 per /64 block, plus 300 writes and 600 reads per minute per /48 block), in memory at Cloudflare, without storing it; Worker logs are switched off. Cloudflare may keep security data under its own privacy policy.`,
-          `For accounts we also limit sign-in attempts (10 per minute and 60 per hour per account), tied to the account's hash rather than to your address: we count them in memory at Cloudflare and in the memory of our Durable Object, never writing them to disk: all that stays is the start of the current minute and hour and the number of attempts, deleted within about an hour and a quarter. After each sign-in your browser keeps a device pass in the local storage (localStorage) of sigylo.net, under a hash of the account name: later sign-ins from this device are counted separately, so someone guessing passwords for your name cannot lock you out. On its own it opens nothing, and it goes when you clear the site data.`,
+          `For accounts we also limit sign-in attempts (10 per minute and 60 per hour per account), tied to the account's hash rather than to your address: we count them in memory at Cloudflare and in the memory of our Durable Object, never writing them to disk: all that stays is the start of the current minute and hour and the number of attempts, deleted within about an hour and a quarter. After each sign-in your browser keeps a device pass in the local storage (localStorage) of sigylo.net, under a hash of the account name: later sign-ins from this device are counted separately, so someone guessing passwords for your name cannot lock you out. It lasts 90 days, opens nothing on its own, and goes when you clear the site data.`,
         ],
       },
       {
@@ -288,7 +292,7 @@ const en: LegalTexts = {
       {
         heading: `Your rights`,
         body: [
-          `You have the rights of access, rectification, erasure, restriction, objection and portability (articles 15-22 GDPR). Since we keep no identifiers, we usually cannot link any data to you (article 11); you can however destroy a secret at any time with the revocation link or by opening it. For any request, write to ${email}.`,
+          `You have the rights of access, rectification, erasure, restriction, objection and portability (articles 15-22 GDPR). Since we keep no identifiers, we usually cannot link any data to you (article 11); you can however destroy a secret at any time with the revocation link or, if it is read-once, by opening it. For any request, write to ${email}.`,
           `If you have an account, you can delete it with all its data at any time from the account page; Cloudflare's recovery history keeps a copy for 30 days, as described above.`,
           `You may lodge a complaint with the Italian Garante per la protezione dei dati personali (garanteprivacy.it) or with the supervisory authority of your country. We make no automated decisions about you.`,
         ],
@@ -312,7 +316,8 @@ const fr: LegalTexts = {
         body: [
           `Votre secret est chiffré sur votre appareil avant de partir. Nous ne conservons que des données illisibles : la clé se trouve dans le lien, qui n'atteint jamais nos serveurs.`,
           `C'est pourquoi nous ne pouvons ni lire, ni récupérer, ni reconstituer un secret. Si vous perdez le lien, le secret est perdu. Toute personne qui a le lien peut l'ouvrir : partagez-le uniquement avec le destinataire et, pour les données les plus sensibles, ajoutez une phrase secrète envoyée par un autre canal.`,
-          `Un secret est détruit à sa première lecture ou à l'expiration choisie, au plus tard après 7 jours. En mode demande, nous ne pouvons pas savoir qui a scellé la réponse.`,
+          `Un secret est détruit à sa première lecture ou, si vous choisissez de le garder lisible, à son expiration : au plus tard après 7 jours. En mode demande, nous ne pouvons pas savoir qui a scellé la réponse.`,
+          `Tout cela vaut tant que la page que vous recevez est celle que nous publions : quiconque prendrait le contrôle de notre hébergement pourrait en servir une autre. Si ce risque vous concerne, utilisez l'application installable, qui ne télécharge pas sa page depuis le réseau.`,
         ],
       },
       {
@@ -326,7 +331,7 @@ const fr: LegalTexts = {
         heading: `Signalements et autorités`,
         body: [
           `Le point de contact unique pour les utilisateurs et les autorités, au sens du règlement (UE) 2022/2065 sur les services numériques, est ${email}, en italien ou en anglais.`,
-          `Comme nous ne voyons aucun contenu, nous ne pouvons agir que sur un lien précis qui nous est signalé : nous pouvons alors détruire le secret auquel il renvoie.`,
+          `Comme nous ne voyons aucun contenu, nous ne pouvons agir que sur un lien précis qui nous est signalé : nous pouvons alors détruire le secret auquel il renvoie. Du lien, il nous suffit du code qui suit /s/ : ne nous envoyez pas ce qui vient après, car c'est la clé qui l'ouvre.`,
         ],
       },
       {
@@ -381,28 +386,29 @@ const fr: LegalTexts = {
       {
         heading: `Comptes facultatifs`,
         body: [
-          `Si vous créez un compte, nous conservons : un hachage à clé de votre nom d'utilisateur (pas le nom lui-même), l'enregistrement OPAQUE (votre mot de passe ne nous parvient jamais, pas même sous forme de hachage) et votre trousseau, chiffré sur votre appareil avec une clé que nous ne voyons jamais, avec un compteur de ses modifications. Le trousseau contient les codes pour détruire les secrets que vous avez scellés une fois connecté, pas les liens qui les ouvrent.`,
+          `Si vous créez un compte, nous conservons : un hachage à clé de votre nom d'utilisateur (pas le nom lui-même), l'enregistrement OPAQUE (votre mot de passe ne nous parvient jamais, pas même sous forme de hachage) et votre trousseau, chiffré sur votre appareil avec une clé que nous ne voyons jamais, avec un compteur de ses modifications. Le trousseau contient les codes pour détruire les secrets que vous avez scellés une fois connecté, pas les liens qui les ouvrent. Quand vous scellez en étant connecté, le trousseau change au même moment : les heures pourraient donc relier ce secret à votre compte. Pour ne pas laisser cette trace, scellez sans vous connecter.`,
           `Tant que vous êtes connecté, nous conservons une empreinte à clé (HMAC-SHA256) de votre code de session et son expiration, 12 heures au plus ; pendant une connexion, pendant une minute, l'état du protocole, uniquement en mémoire et jamais écrit sur disque. Le compte reste jusqu'à ce que vous le supprimiez depuis la page du compte, ce qui efface tout en une fois, sauf l'historique de restauration décrit plus bas.`,
           ],
         },
         {
         heading: `Sur votre appareil`,
         body: [
-          `Lorsque vous répondez à une demande, votre navigateur crée votre clé de signature d'expéditeur et la garde dans le stockage local (localStorage) de sigylo.net, afin que votre code d'expéditeur reste le même. Elle ne nous est jamais envoyée et ne vous identifie pas auprès de nous : chaque réponse signée ne transporte que la clé publique, chiffrée avec le secret, que seul le destinataire peut lire. Vous pouvez la supprimer à tout moment en effaçant les données du site dans votre navigateur.`,
-          `Si vous vous connectez à un compte, votre navigateur note dans le même stockage local le numéro de la dernière version de votre trousseau qu'il a vue, sous un nom dérivé de la clé du trousseau et non de votre nom d'utilisateur, afin de remarquer si le serveur lui renvoie une copie plus ancienne. Il ne contient aucun sceau et ne nous est jamais envoyé.`,
+          `Lorsque vous ouvrez une demande pour y répondre, ou la page de votre code d'expéditeur, votre navigateur crée votre clé de signature d'expéditeur et la garde dans le stockage local (localStorage) de sigylo.net, afin que votre code d'expéditeur reste le même. Elle ne nous est jamais envoyée et ne vous identifie pas auprès de nous : chaque réponse signée ne transporte que la clé publique, chiffrée avec le secret, que seul le destinataire peut lire. Vous pouvez la remplacer à tout moment depuis la page de votre code, ou la supprimer en effaçant les données du site dans votre navigateur. Dans l'application installable, ce même stockage se trouve dans le dossier de données de l'application.`,
+          `Si vous vous connectez à un compte, votre navigateur note dans le même stockage local le numéro de la dernière version de votre trousseau qu'il a vue, sous un nom dérivé de la clé du trousseau et non de votre nom d'utilisateur, afin de remarquer si le serveur lui renvoie une copie plus ancienne. Il ne contient aucun sceau et ne nous est jamais envoyé. Il reste après la fermeture du compte, jusqu'à ce que vous effaciez les données du site.`,
+          `Les liens que vous ouvrez restent dans l'historique du navigateur avec leur clé, tant que vous ne l'effacez pas. Un lien à lecture unique déjà lu n'ouvre plus rien ; un lien encore lisible, si : sur un appareil partagé, ouvrez-le dans une fenêtre privée ou effacez l'historique.`,
         ],
       },
       {
         heading: `Pendant combien de temps`,
         body: [
-          `Les données sont supprimées à la première lecture, à la révocation ou à l'expiration, au plus tard après 7 jours. Un fichier à lecture unique est supprimé morceau par morceau pendant son téléchargement ; si celui-ci s'interrompt, le reste expire dans l'heure. Ce qui a été lu, révoqué ou a expiré est effacé physiquement de notre stockage en une demi-heure environ. Les Durable Objects de Cloudflare gardent un historique de restauration de 30 jours. Pour les secrets, il ne contient que des identifiants, des expirations, des règles, des empreintes, les noms des objets et leurs tailles, et les clés publiques des demandes, pas les données chiffrées, qui sont sur R2. Pour les comptes, il contient le hachage à clé de votre nom d'utilisateur, l'enregistrement OPAQUE, le trousseau chiffré, les empreintes des sessions et leurs expirations (dont on peut déduire l'heure de connexion), qui restent récupérables pendant 30 jours, même après la déconnexion et après la fermeture du compte.`,
+          `Les données sont supprimées à la première lecture (si le secret est à lecture unique), à la révocation ou à l'expiration, au plus tard après 7 jours. Un fichier à lecture unique est supprimé morceau par morceau pendant son téléchargement ; si celui-ci s'interrompt, le reste expire dans l'heure. Ce qui a été lu, révoqué ou a expiré ne peut plus être ouvert dès cet instant et est normalement effacé physiquement de notre stockage en une demi-heure environ. Si le nettoyage prend du retard, les données chiffrées disparaissent de toute façon environ 8 jours après leur écriture. Les Durable Objects de Cloudflare gardent un historique de restauration de 30 jours. Pour les secrets, il ne contient que des identifiants, des expirations, des règles, des empreintes, les noms des objets et leurs tailles, et les clés publiques des demandes, pas les données chiffrées, qui sont sur R2. Pour les comptes, il contient le hachage à clé de votre nom d'utilisateur, l'enregistrement OPAQUE, le trousseau chiffré, les empreintes des sessions et leurs expirations (dont on peut déduire l'heure de connexion), qui restent récupérables pendant 30 jours, même après la déconnexion et après la fermeture du compte.`,
         ],
       },
       {
         heading: `Données réseau`,
         body: [
           `Pour délivrer la page et protéger le service, Cloudflare traite votre adresse IP et les données techniques de chaque requête. Sigylo n'utilise l'adresse IP que pour limiter les requêtes (30 écritures et 60 lectures par minute et par adresse ; en IPv6 par bloc /64, plus 300 écritures et 600 lectures par minute par bloc /48), en mémoire chez Cloudflare, sans la conserver ; les journaux du Worker sont désactivés. Cloudflare peut conserver des données de sécurité selon sa propre politique de confidentialité.`,
-          `Pour les comptes, nous limitons aussi les tentatives de connexion (10 par minute et 60 par heure et par compte), liées au hachage du compte et non à votre adresse : nous les comptons en mémoire chez Cloudflare et dans la mémoire de notre Durable Object, sans jamais les écrire sur disque : il n'en reste que le début de la minute et de l'heure en cours et le nombre de tentatives, effacés en une heure et quart environ. Après chaque connexion, votre navigateur garde un laissez-passer de l'appareil dans le stockage local (localStorage) de sigylo.net, sous un hachage du nom du compte : les connexions suivantes depuis cet appareil sont comptées à part, si bien que quelqu'un qui essaie des mots de passe sur votre nom ne peut pas vous bloquer. Seul, il n'ouvre rien, et il disparaît quand vous effacez les données du site.`,
+          `Pour les comptes, nous limitons aussi les tentatives de connexion (10 par minute et 60 par heure et par compte), liées au hachage du compte et non à votre adresse : nous les comptons en mémoire chez Cloudflare et dans la mémoire de notre Durable Object, sans jamais les écrire sur disque : il n'en reste que le début de la minute et de l'heure en cours et le nombre de tentatives, effacés en une heure et quart environ. Après chaque connexion, votre navigateur garde un laissez-passer de l'appareil dans le stockage local (localStorage) de sigylo.net, sous un hachage du nom du compte : les connexions suivantes depuis cet appareil sont comptées à part, si bien que quelqu'un qui essaie des mots de passe sur votre nom ne peut pas vous bloquer. Il vaut 90 jours, n'ouvre rien à lui seul et disparaît quand vous effacez les données du site.`,
         ],
       },
       {
@@ -421,7 +427,7 @@ const fr: LegalTexts = {
       {
         heading: `Vos droits`,
         body: [
-          `Vous disposez des droits d'accès, de rectification, d'effacement, de limitation, d'opposition et de portabilité (articles 15 à 22 du RGPD). Comme nous ne conservons aucun identifiant, nous ne pouvons généralement relier aucune donnée à vous (article 11) ; vous pouvez toutefois détruire un secret à tout moment avec le lien de révocation ou en l'ouvrant. Pour toute demande, écrivez à ${email}.`,
+          `Vous disposez des droits d'accès, de rectification, d'effacement, de limitation, d'opposition et de portabilité (articles 15 à 22 du RGPD). Comme nous ne conservons aucun identifiant, nous ne pouvons généralement relier aucune donnée à vous (article 11) ; vous pouvez toutefois détruire un secret à tout moment avec le lien de révocation ou, s'il est à lecture unique, en l'ouvrant. Pour toute demande, écrivez à ${email}.`,
           `Si vous avez un compte, vous pouvez le supprimer avec toutes ses données à tout moment depuis la page du compte ; l'historique de restauration de Cloudflare en garde une copie pendant 30 jours, comme décrit plus haut.`,
           `Vous pouvez introduire une réclamation auprès du Garante per la protezione dei dati personali italien (garanteprivacy.it) ou de l'autorité de contrôle de votre pays, comme la CNIL. Nous ne prenons aucune décision automatisée vous concernant.`,
         ],
@@ -445,7 +451,8 @@ const es: LegalTexts = {
         body: [
           `Tu secreto se cifra en tu dispositivo antes de salir. Solo guardamos datos ilegibles: la clave está en el enlace, que nunca llega a nuestros servidores.`,
           `Por eso no podemos leer, recuperar ni reconstruir un secreto. Si pierdes el enlace, el secreto se pierde. Cualquiera que tenga el enlace puede abrirlo: compártelo solo con quien deba recibirlo y, para los datos más delicados, añade una frase de contraseña enviada por otro canal.`,
-          `Un secreto se destruye en su primera lectura o al vencer el plazo elegido, como máximo a los 7 días. En el modo solicitud no podemos saber quién selló la respuesta.`,
+          `Un secreto se destruye en su primera lectura o, si eliges mantenerlo legible, al vencer: como máximo a los 7 días. En el modo solicitud no podemos saber quién selló la respuesta.`,
+          `Todo esto vale mientras la página que recibes sea la que publicamos: quien tomara el control de nuestro alojamiento podría servir otra distinta. Si este riesgo te afecta, usa la aplicación instalable, que no descarga su página de la red.`,
         ],
       },
       {
@@ -459,7 +466,7 @@ const es: LegalTexts = {
         heading: `Notificaciones y autoridades`,
         body: [
           `El punto de contacto único para usuarios y autoridades, conforme al Reglamento (UE) 2022/2065 de servicios digitales, es ${email}, en italiano o en inglés.`,
-          `Como no vemos ningún contenido, solo podemos actuar sobre un enlace concreto que se nos notifique: en ese caso podemos destruir el secreto al que apunta.`,
+          `Como no vemos ningún contenido, solo podemos actuar sobre un enlace concreto que se nos notifique: en ese caso podemos destruir el secreto al que apunta. Del enlace nos basta el código que sigue a /s/: no nos envíes lo que viene después, porque es la clave que lo abre.`,
         ],
       },
       {
@@ -514,28 +521,29 @@ const es: LegalTexts = {
       {
         heading: `Cuentas opcionales`,
         body: [
-          `Si creas una cuenta guardamos: un hash con clave de tu nombre de usuario (no el nombre), el registro OPAQUE (tu contraseña nunca nos llega, ni siquiera como hash) y tu llavero, cifrado en tu dispositivo con una clave que nunca vemos, con un contador de sus cambios. El llavero contiene los códigos para destruir los secretos que sellaste con la sesión iniciada, no los enlaces que los abren.`,
+          `Si creas una cuenta guardamos: un hash con clave de tu nombre de usuario (no el nombre), el registro OPAQUE (tu contraseña nunca nos llega, ni siquiera como hash) y tu llavero, cifrado en tu dispositivo con una clave que nunca vemos, con un contador de sus cambios. El llavero contiene los códigos para destruir los secretos que sellaste con la sesión iniciada, no los enlaces que los abren. Cuando sellas con la sesión iniciada, el llavero cambia en el mismo momento, así que las horas podrían relacionar ese secreto con tu cuenta: para no dejar ese rastro, sella sin iniciar sesión.`,
           `Mientras tienes la sesión iniciada guardamos una huella con clave (HMAC-SHA256) de tu código de sesión y su vencimiento, 12 horas como máximo; durante un inicio de sesión, durante un minuto, el estado del protocolo, solo en memoria y nunca escrito en disco. La cuenta se mantiene hasta que la eliminas desde la página de la cuenta, que lo borra todo de una vez, salvo el historial de restauración descrito más abajo.`,
           ],
         },
         {
         heading: `En tu dispositivo`,
         body: [
-          `Cuando respondes a una solicitud, tu navegador crea tu clave de firma de remitente y la guarda en el almacenamiento local (localStorage) de sigylo.net, para que tu código de remitente sea siempre el mismo. Nunca se nos envía y no te identifica ante nosotros: cada respuesta firmada lleva solo la clave pública, cifrada junto con el secreto, que solo el destinatario puede leer. Puedes borrarla cuando quieras eliminando los datos del sitio en tu navegador.`,
-          `Si inicias sesión en una cuenta, tu navegador anota en el mismo almacenamiento local el número de la última versión de tu llavero que ha visto, con un nombre derivado de la clave del llavero y no de tu nombre de usuario, para darse cuenta si el servidor le devuelve una copia más antigua. No contiene sellos y nunca se nos envía.`,
+          `Cuando abres una solicitud para responder, o la página de tu código de remitente, tu navegador crea tu clave de firma de remitente y la guarda en el almacenamiento local (localStorage) de sigylo.net, para que tu código de remitente sea siempre el mismo. Nunca se nos envía y no te identifica ante nosotros: cada respuesta firmada lleva solo la clave pública, cifrada junto con el secreto, que solo el destinatario puede leer. Puedes sustituirla cuando quieras desde la página de tu código, o borrarla eliminando los datos del sitio en tu navegador. En la aplicación instalable, ese mismo almacenamiento está en la carpeta de datos de la aplicación.`,
+          `Si inicias sesión en una cuenta, tu navegador anota en el mismo almacenamiento local el número de la última versión de tu llavero que ha visto, con un nombre derivado de la clave del llavero y no de tu nombre de usuario, para darse cuenta si el servidor le devuelve una copia más antigua. No contiene sellos y nunca se nos envía. Permanece tras el cierre de la cuenta, hasta que borras los datos del sitio.`,
+          `Los enlaces que abres quedan en el historial del navegador con su clave, hasta que lo borras. Un enlace de lectura única ya leído no abre nada; uno que aún es legible, sí: en un dispositivo compartido ábrelo en una ventana privada o borra el historial.`,
         ],
       },
       {
         heading: `Durante cuánto tiempo`,
         body: [
-          `Los datos se borran en la primera lectura, con la revocación o al vencer, como máximo a los 7 días. Un archivo de lectura única se borra fragmento a fragmento mientras se descarga; si la descarga se interrumpe, lo que queda vence en una hora. Lo que se ha leído, revocado o ha vencido se elimina físicamente de nuestro almacenamiento en una media hora como máximo. Los Durable Objects de Cloudflare guardan un historial de restauración de 30 días. Para los secretos solo contiene identificadores, vencimientos, reglas, huellas, los nombres de los objetos y sus tamaños, y las claves públicas de las solicitudes, no los datos cifrados, que están en R2. Para las cuentas contiene el hash con clave de tu nombre de usuario, el registro OPAQUE, el llavero cifrado, las huellas de las sesiones y sus vencimientos (de los que se deduce la hora de inicio de sesión), que siguen siendo recuperables durante 30 días, también después de cerrar la sesión y tras el cierre de la cuenta.`,
+          `Los datos se borran en la primera lectura (si el secreto es de lectura única), con la revocación o al vencer, como máximo a los 7 días. Un archivo de lectura única se borra fragmento a fragmento mientras se descarga; si la descarga se interrumpe, lo que queda vence en una hora. Lo que se ha leído, revocado o ha vencido deja de poder abrirse desde ese momento y normalmente se elimina físicamente de nuestro almacenamiento en una media hora. Si la limpieza se retrasa, los datos cifrados desaparecen igualmente unos 8 días después de haberse escrito. Los Durable Objects de Cloudflare guardan un historial de restauración de 30 días. Para los secretos solo contiene identificadores, vencimientos, reglas, huellas, los nombres de los objetos y sus tamaños, y las claves públicas de las solicitudes, no los datos cifrados, que están en R2. Para las cuentas contiene el hash con clave de tu nombre de usuario, el registro OPAQUE, el llavero cifrado, las huellas de las sesiones y sus vencimientos (de los que se deduce la hora de inicio de sesión), que siguen siendo recuperables durante 30 días, también después de cerrar la sesión y tras el cierre de la cuenta.`,
         ],
       },
       {
         heading: `Datos de red`,
         body: [
           `Para entregar la página y proteger el servicio, Cloudflare trata tu dirección IP y los datos técnicos de cada petición. Sigylo usa la dirección IP solo para limitar las peticiones (30 escrituras y 60 lecturas por minuto y dirección; en IPv6 por bloque /64, más 300 escrituras y 600 lecturas por minuto por bloque /48), en memoria en Cloudflare, sin guardarla; los registros del Worker están desactivados. Cloudflare puede conservar datos de seguridad según su propia política de privacidad.`,
-          `Para las cuentas limitamos también los intentos de inicio de sesión (10 por minuto y 60 por hora y cuenta), ligados al hash de la cuenta y no a tu dirección: los contamos en memoria en Cloudflare y en la memoria de nuestro Durable Object, sin escribirlos nunca en disco: solo quedan el inicio del minuto y de la hora en curso y el número de intentos, borrados en una hora y cuarto aproximadamente. Después de cada inicio de sesión, tu navegador guarda un pase del dispositivo en el almacenamiento local (localStorage) de sigylo.net, bajo un hash del nombre de la cuenta: los siguientes inicios de sesión desde este dispositivo se cuentan aparte, así quien prueba contraseñas con tu nombre no puede dejarte fuera. Por sí solo no abre nada y desaparece cuando borras los datos del sitio.`,
+          `Para las cuentas limitamos también los intentos de inicio de sesión (10 por minuto y 60 por hora y cuenta), ligados al hash de la cuenta y no a tu dirección: los contamos en memoria en Cloudflare y en la memoria de nuestro Durable Object, sin escribirlos nunca en disco: solo quedan el inicio del minuto y de la hora en curso y el número de intentos, borrados en una hora y cuarto aproximadamente. Después de cada inicio de sesión, tu navegador guarda un pase del dispositivo en el almacenamiento local (localStorage) de sigylo.net, bajo un hash del nombre de la cuenta: los siguientes inicios de sesión desde este dispositivo se cuentan aparte, así quien prueba contraseñas con tu nombre no puede dejarte fuera. Vale 90 días, por sí solo no abre nada y desaparece cuando borras los datos del sitio.`,
         ],
       },
       {
@@ -554,7 +562,7 @@ const es: LegalTexts = {
       {
         heading: `Tus derechos`,
         body: [
-          `Tienes derecho de acceso, rectificación, supresión, limitación, oposición y portabilidad (artículos 15 a 22 del RGPD). Como no guardamos identificadores, normalmente no podemos vincular ningún dato contigo (artículo 11); aun así, puedes destruir un secreto en cualquier momento con el enlace de revocación o abriéndolo. Para cualquier solicitud, escribe a ${email}.`,
+          `Tienes derecho de acceso, rectificación, supresión, limitación, oposición y portabilidad (artículos 15 a 22 del RGPD). Como no guardamos identificadores, normalmente no podemos vincular ningún dato contigo (artículo 11); aun así, puedes destruir un secreto en cualquier momento con el enlace de revocación o, si es de lectura única, abriéndolo. Para cualquier solicitud, escribe a ${email}.`,
           `Si tienes una cuenta, puedes eliminarla con todos sus datos en cualquier momento desde la página de la cuenta; el historial de restauración de Cloudflare guarda una copia durante 30 días, como se describe más arriba.`,
           `Puedes presentar una reclamación ante el Garante per la protezione dei dati personali italiano (garanteprivacy.it) o ante la autoridad de control de tu país, como la AEPD. No tomamos decisiones automatizadas sobre ti.`,
         ],
@@ -578,7 +586,8 @@ const de: LegalTexts = {
         body: [
           `Dein Geheimnis wird auf deinem Gerät verschlüsselt, bevor es losgeschickt wird. Wir speichern nur unlesbare Daten: Der Schlüssel steckt im Link, der unsere Server nie erreicht.`,
           `Deshalb können wir ein Geheimnis weder lesen noch wiederherstellen oder rekonstruieren. Geht der Link verloren, ist das Geheimnis verloren. Wer den Link hat, kann es öffnen: Teile ihn nur mit dem vorgesehenen Empfänger und füge bei besonders sensiblen Daten eine Passphrase hinzu, die du über einen anderen Kanal sendest.`,
-          `Ein Geheimnis wird beim ersten Lesen oder zum gewählten Ablauf vernichtet, spätestens nach 7 Tagen. Im Anfragemodus können wir nicht wissen, wer die Antwort versiegelt hat.`,
+          `Ein Geheimnis wird beim ersten Lesen vernichtet oder, wenn du es lesbar halten willst, zum Ablauf: spätestens nach 7 Tagen. Im Anfragemodus können wir nicht wissen, wer die Antwort versiegelt hat.`,
+          `All das gilt, solange die Seite, die du erhältst, die von uns veröffentlichte ist: Wer die Kontrolle über unser Hosting übernähme, könnte eine andere ausliefern. Wenn dich dieses Risiko betrifft, nutze die installierbare App, die ihre Seite nicht aus dem Netz lädt.`,
         ],
       },
       {
@@ -592,7 +601,7 @@ const de: LegalTexts = {
         heading: `Meldungen und Behörden`,
         body: [
           `Die zentrale Kontaktstelle für Nutzer und Behörden nach der Verordnung (EU) 2022/2065 über digitale Dienste ist ${email}, auf Italienisch oder Englisch.`,
-          `Da wir keine Inhalte sehen, können wir nur bei einem konkreten, uns gemeldeten Link handeln: Dann können wir das Geheimnis vernichten, auf das er verweist.`,
+          `Da wir keine Inhalte sehen, können wir nur bei einem konkreten, uns gemeldeten Link handeln: Dann können wir das Geheimnis vernichten, auf das er verweist. Vom Link genügt uns der Code nach /s/: Schick uns nicht, was danach kommt, denn das ist der Schlüssel, der es öffnet.`,
         ],
       },
       {
@@ -647,28 +656,29 @@ const de: LegalTexts = {
       {
         heading: `Optionale Konten`,
         body: [
-          `Wenn du ein Konto erstellst, speichern wir: einen schlüsselbasierten Hash deines Benutzernamens (nicht den Namen selbst), den OPAQUE-Registrierungsdatensatz (dein Passwort erreicht uns nie, nicht einmal als Hash) und deinen Schlüsselbund, verschlüsselt auf deinem Gerät mit einem Schlüssel, den wir nie sehen, samt einem Zähler seiner Änderungen. Der Schlüsselbund enthält die Codes zum Vernichten der Geheimnisse, die du angemeldet versiegelt hast, nicht die Links, die sie öffnen.`,
+          `Wenn du ein Konto erstellst, speichern wir: einen schlüsselbasierten Hash deines Benutzernamens (nicht den Namen selbst), den OPAQUE-Registrierungsdatensatz (dein Passwort erreicht uns nie, nicht einmal als Hash) und deinen Schlüsselbund, verschlüsselt auf deinem Gerät mit einem Schlüssel, den wir nie sehen, samt einem Zähler seiner Änderungen. Der Schlüsselbund enthält die Codes zum Vernichten der Geheimnisse, die du angemeldet versiegelt hast, nicht die Links, die sie öffnen. Wenn du angemeldet versiegelst, ändert sich der Schlüsselbund im selben Moment; die Zeitpunkte könnten dieses Geheimnis also mit deinem Konto verbinden. Um diese Spur nicht zu hinterlassen, versiegle ohne Anmeldung.`,
           `Solange du angemeldet bist, speichern wir einen Fingerabdruck mit Schlüssel (HMAC-SHA256) deines Sitzungscodes und seinen Ablauf, höchstens 12 Stunden; während einer Anmeldung eine Minute lang den Zustand des Protokolls, nur im Arbeitsspeicher und nie auf einen Datenträger geschrieben. Das Konto bleibt, bis du es auf der Kontoseite löschst; das löscht alles auf einmal, bis auf den weiter unten beschriebenen Wiederherstellungsverlauf.`,
           ],
         },
         {
         heading: `Auf deinem Gerät`,
         body: [
-          `Wenn du eine Anfrage beantwortest, erzeugt dein Browser deinen Absender-Signaturschlüssel und bewahrt ihn im lokalen Speicher (localStorage) von sigylo.net auf, damit dein Absendercode gleich bleibt. Er wird nie an uns gesendet und identifiziert dich uns gegenüber nicht: Jede signierte Antwort enthält nur den öffentlichen Schlüssel, zusammen mit dem Geheimnis verschlüsselt, den nur die empfangende Person lesen kann. Du kannst ihn jederzeit löschen, indem du die Websitedaten in deinem Browser entfernst.`,
-          `Wenn du dich bei einem Konto anmeldest, notiert dein Browser im selben lokalen Speicher die Nummer der neuesten Version deines Schlüsselbunds, die er gesehen hat, unter einem Namen, der aus dem Schlüssel des Schlüsselbunds abgeleitet ist und nicht aus deinem Benutzernamen: So bemerkt er, wenn der Server ihm eine ältere Kopie liefert. Sie enthält keine Siegel und wird nie an uns gesendet.`,
+          `Wenn du eine Anfrage zum Beantworten oder die Seite deines Absendercodes öffnest, erzeugt dein Browser deinen Absender-Signaturschlüssel und bewahrt ihn im lokalen Speicher (localStorage) von sigylo.net auf, damit dein Absendercode gleich bleibt. Er wird nie an uns gesendet und identifiziert dich uns gegenüber nicht: Jede signierte Antwort enthält nur den öffentlichen Schlüssel, zusammen mit dem Geheimnis verschlüsselt, den nur die empfangende Person lesen kann. Du kannst ihn jederzeit auf der Seite deines Codes ersetzen oder löschen, indem du die Websitedaten in deinem Browser entfernst. In der installierbaren App liegt derselbe Speicher im Datenordner der App.`,
+          `Wenn du dich bei einem Konto anmeldest, notiert dein Browser im selben lokalen Speicher die Nummer der neuesten Version deines Schlüsselbunds, die er gesehen hat, unter einem Namen, der aus dem Schlüssel des Schlüsselbunds abgeleitet ist und nicht aus deinem Benutzernamen: So bemerkt er, wenn der Server ihm eine ältere Kopie liefert. Sie enthält keine Siegel und wird nie an uns gesendet. Sie bleibt nach dem Schließen des Kontos bestehen, bis du die Websitedaten löschst.`,
+          `Links, die du öffnest, bleiben mit ihrem Schlüssel im Verlauf deines Browsers, bis du ihn löschst. Ein bereits gelesener Link zum einmaligen Lesen öffnet nichts mehr, ein noch lesbarer schon: Öffne ihn auf einem gemeinsam genutzten Gerät in einem privaten Fenster oder lösche den Verlauf.`,
         ],
       },
       {
         heading: `Wie lange`,
         body: [
-          `Die Daten werden beim ersten Lesen, beim Widerruf oder zum Ablauf gelöscht, spätestens nach 7 Tagen. Eine Datei zum einmaligen Lesen wird beim Herunterladen Teil für Teil gelöscht; bricht der Download ab, läuft der Rest binnen einer Stunde ab. Was gelesen, widerrufen wurde oder abgelaufen ist, wird binnen etwa einer halben Stunde physisch aus unserem Speicher entfernt. Die Durable Objects von Cloudflare führen einen Wiederherstellungsverlauf von 30 Tagen. Für Geheimnisse enthält er nur Kennungen, Abläufe, Regeln, Fingerabdrücke, Objektnamen und -größen sowie die öffentlichen Schlüssel der Anfragen, nicht die verschlüsselten Daten, die auf R2 liegen. Für Konten enthält er den schlüsselbasierten Hash deines Benutzernamens, den OPAQUE-Registrierungsdatensatz, den verschlüsselten Schlüsselbund, die Fingerabdrücke der Sitzungen und ihre Abläufe (aus denen sich der Zeitpunkt der Anmeldung ergibt); sie bleiben 30 Tage lang wiederherstellbar, auch nach der Abmeldung und nach dem Schließen des Kontos.`,
+          `Die Daten werden beim ersten Lesen (bei einem Geheimnis zum einmaligen Lesen), beim Widerruf oder zum Ablauf gelöscht, spätestens nach 7 Tagen. Eine Datei zum einmaligen Lesen wird beim Herunterladen Teil für Teil gelöscht; bricht der Download ab, läuft der Rest binnen einer Stunde ab. Was gelesen, widerrufen wurde oder abgelaufen ist, lässt sich ab diesem Moment nicht mehr öffnen und wird normalerweise binnen etwa einer halben Stunde physisch aus unserem Speicher entfernt. Verzögert sich die Bereinigung, verschwinden die verschlüsselten Daten trotzdem etwa 8 Tage, nachdem sie geschrieben wurden. Die Durable Objects von Cloudflare führen einen Wiederherstellungsverlauf von 30 Tagen. Für Geheimnisse enthält er nur Kennungen, Abläufe, Regeln, Fingerabdrücke, Objektnamen und -größen sowie die öffentlichen Schlüssel der Anfragen, nicht die verschlüsselten Daten, die auf R2 liegen. Für Konten enthält er den schlüsselbasierten Hash deines Benutzernamens, den OPAQUE-Registrierungsdatensatz, den verschlüsselten Schlüsselbund, die Fingerabdrücke der Sitzungen und ihre Abläufe (aus denen sich der Zeitpunkt der Anmeldung ergibt); sie bleiben 30 Tage lang wiederherstellbar, auch nach der Abmeldung und nach dem Schließen des Kontos.`,
         ],
       },
       {
         heading: `Netzwerkdaten`,
         body: [
           `Um die Seite auszuliefern und den Dienst zu schützen, verarbeitet Cloudflare deine IP-Adresse und die technischen Daten jeder Anfrage. Sigylo nutzt die IP-Adresse nur, um Anfragen zu begrenzen (30 Schreib- und 60 Lesevorgänge pro Minute und Adresse; bei IPv6 pro /64-Block, dazu 300 Schreib- und 600 Lesevorgänge pro Minute pro /48-Block), im Speicher bei Cloudflare, ohne sie zu speichern; die Worker-Protokolle sind abgeschaltet. Cloudflare kann Sicherheitsdaten nach seiner eigenen Datenschutzerklärung aufbewahren.`,
-          `Bei Konten begrenzen wir außerdem Anmeldeversuche (10 pro Minute und 60 pro Stunde und Konto), gebunden an den Hash des Kontos statt an deine Adresse: Wir zählen sie im Speicher bei Cloudflare und im Arbeitsspeicher unseres Durable Objects, ohne sie je auf einen Datenträger zu schreiben: Es bleiben nur der Beginn der laufenden Minute und Stunde und die Zahl der Versuche, die binnen etwa 75 Minuten gelöscht werden. Nach jeder Anmeldung bewahrt dein Browser einen Gerätepass im lokalen Speicher (localStorage) von sigylo.net auf, unter einem Hash des Kontonamens: Spätere Anmeldungen von diesem Gerät werden getrennt gezählt, sodass niemand, der Passwörter für deinen Namen ausprobiert, dich aussperren kann. Allein öffnet er nichts, und er verschwindet, wenn du die Websitedaten löschst.`,
+          `Bei Konten begrenzen wir außerdem Anmeldeversuche (10 pro Minute und 60 pro Stunde und Konto), gebunden an den Hash des Kontos statt an deine Adresse: Wir zählen sie im Speicher bei Cloudflare und im Arbeitsspeicher unseres Durable Objects, ohne sie je auf einen Datenträger zu schreiben: Es bleiben nur der Beginn der laufenden Minute und Stunde und die Zahl der Versuche, die binnen etwa 75 Minuten gelöscht werden. Nach jeder Anmeldung bewahrt dein Browser einen Gerätepass im lokalen Speicher (localStorage) von sigylo.net auf, unter einem Hash des Kontonamens: Spätere Anmeldungen von diesem Gerät werden getrennt gezählt, sodass niemand, der Passwörter für deinen Namen ausprobiert, dich aussperren kann. Er gilt 90 Tage, öffnet allein nichts und verschwindet, wenn du die Websitedaten löschst.`,
         ],
       },
       {
@@ -687,7 +697,7 @@ const de: LegalTexts = {
       {
         heading: `Deine Rechte`,
         body: [
-          `Du hast das Recht auf Auskunft, Berichtigung, Löschung, Einschränkung, Widerspruch und Datenübertragbarkeit (Artikel 15 bis 22 DSGVO). Da wir keine Kennungen speichern, können wir in der Regel keine Daten dir zuordnen (Artikel 11); du kannst ein Geheimnis aber jederzeit mit dem Widerrufslink oder durch Öffnen vernichten. Für jede Anfrage schreibe an ${email}.`,
+          `Du hast das Recht auf Auskunft, Berichtigung, Löschung, Einschränkung, Widerspruch und Datenübertragbarkeit (Artikel 15 bis 22 DSGVO). Da wir keine Kennungen speichern, können wir in der Regel keine Daten dir zuordnen (Artikel 11); du kannst ein Geheimnis aber jederzeit mit dem Widerrufslink oder, wenn es zum einmaligen Lesen ist, durch Öffnen vernichten. Für jede Anfrage schreibe an ${email}.`,
           `Wenn du ein Konto hast, kannst du es mit allen Daten jederzeit auf der Kontoseite löschen; der Wiederherstellungsverlauf von Cloudflare bewahrt 30 Tage lang eine Kopie auf, wie oben beschrieben.`,
           `Du kannst dich bei der italienischen Garante per la protezione dei dati personali (garanteprivacy.it) oder bei der Aufsichtsbehörde deines Landes beschweren. Wir treffen keine automatisierten Entscheidungen über dich.`,
         ],

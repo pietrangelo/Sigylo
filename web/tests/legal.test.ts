@@ -150,6 +150,27 @@ describe('legal', () => {
     expect(Number.isNaN(Date.parse(LEGAL_UPDATED))).toBe(false);
   });
 
+  it('says where the promises end: the page received, the late clean-up, the history, the times, the pass', () => {
+    const access = readFileSync(new URL('../../crates/access/src/core/values.rs', import.meta.url), 'utf8');
+    expect(access).toMatch(/PASS_SECONDS: u32 = 90 \* 24 \* 60 \* 60/);
+    const words = {
+      it: { page: 'quella che pubblichiamo', late: '8 giorni', history: 'cronologia del browser', times: 'sigilla senza accedere', pass: '90 giorni' },
+      en: { page: 'the one we publish', late: '8 days', history: "browser's history", times: 'seal without signing in', pass: '90 days' },
+      fr: { page: 'celle que nous publions', late: '8 jours', history: "l'historique du navigateur", times: 'scellez sans vous connecter', pass: '90 jours' },
+      es: { page: 'la que publicamos', late: '8 días', history: 'historial del navegador', times: 'sella sin iniciar sesión', pass: '90 días' },
+      de: { page: 'die von uns veröffentlichte', late: '8 Tage', history: 'Verlauf deines Browsers', times: 'versiegle ohne Anmeldung', pass: '90 Tage' },
+    };
+    for (const language of languages) {
+      const { page, late, history, times, pass } = words[language];
+      const terms = text(legal[language].terms);
+      const privacy = text(legal[language].privacy);
+      expect(terms, language).toContain(page);
+      // Whoever reports a link is asked to leave its key out.
+      expect(terms, language).toContain('/s/');
+      for (const word of [late, history, times, pass]) expect(privacy, language).toContain(word);
+    }
+  });
+
   describe('adversary', () => {
     it('is plain text: no markup that would tempt anyone to render it as HTML', () => {
       for (const language of languages) {

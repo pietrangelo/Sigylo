@@ -1,0 +1,32 @@
+/* The page for an address that is no page: the tokens of src/app.css it needs. */
+:root {
+  color-scheme: dark;
+  background: #09080c;
+  color: #f4eee3;
+  font: 16px / 1.618 system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+}
+
+@media (prefers-color-scheme: light) {
+  :root {
+    color-scheme: light;
+    background: #f6efe5;
+    color: #17151a;
+  }
+}
+
+main {
+  max-width: 610px;
+  margin: 55px auto;
+  padding: 0 21px;
+}
+
+h1,
+h2 {
+  margin: 34px 0 8px;
+  font-size: 20px;
+  line-height: 1.272;
+}
+
+p {
+  margin: 0;
+}

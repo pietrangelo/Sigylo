@@ -89,6 +89,16 @@ export async function downloadChunks(
   return { ok: true, value: have };
 }
 
+/** What a computer or a phone runs, or obeys, when the file is opened. */
+const RUNS =
+  /\.(exe|msi|msix|msixbundle|appx|appinstaller|com|scr|pif|cpl|bat|cmd|ps1|psm1|vbs|vbe|js|jse|mjs|wsf|wsh|hta|lnk|url|reg|jar|msc|chm|iso|img|vhd|vhdx|dmg|pkg|mpkg|app|command|terminal|workflow|scpt|webloc|mobileconfig|sh|run|desktop|appimage|deb|rpm|flatpakref|py|pyw|apk|aab|ipa|docm|dotm|xlsm|xltm|xlam|pptm|ppam|xll|one|svg|html?|xhtml|mht|mhtml)$/i;
+
+/** Whether opening the file may run a program. The name comes from whoever sealed it. */
+export function mayRun(name: string): boolean {
+  // Windows drops dots and spaces at the end of a name.
+  return RUNS.test(name.replace(/[. ]+$/, ''));
+}
+
 /**
  * Hands the bytes to the browser as a download. Always as
  * application/octet-stream and never shown in this page, so a sealed HTML or

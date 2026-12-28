@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { defineConfig } from 'vitest/config';
@@ -6,7 +7,11 @@ import { integrity } from './vite-plugin-integrity';
 
 const wasm = fileURLToPath(new URL('./src/lib/wasm/sigylo_wasm_bg.wasm', import.meta.url));
 
-export default defineConfig({
+// The version the app shows is the one its installers carry.
+const { version } = JSON.parse(readFileSync(new URL('../app/tauri.conf.json', import.meta.url), 'utf8')) as { version: string };
+
+export default defineConfig(({ mode }) => ({
+  define: { 'import.meta.env.APP_VERSION': JSON.stringify(mode === 'app' ? version : '') },
   plugins: [svelte(), app(), integrity(wasm)],
   build: {
     target: 'es2022',
@@ -21,4 +26,4 @@ export default defineConfig({
   test: {
     include: ['tests/**/*.test.ts'],
   },
-});
+}));

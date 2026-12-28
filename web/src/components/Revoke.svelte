@@ -3,6 +3,7 @@
   import { t } from '../lib/i18n';
   import { dropKeyFromAddress } from '../lib/links';
   import { relayMessage } from '../lib/messages';
+  import { settled } from '../lib/page.svelte';
   import { Relay } from '../lib/relay';
   import { relayFetch } from '../lib/platform';
 
@@ -37,6 +38,6 @@
   {:else}
     <p class="muted">{t.revokeIntro}</p>
     {#if error}<p class="error" role="alert">{error}</p>{/if}
-    <button class="primary" onclick={revoke} disabled={busy} data-testid="revoke">{t.revoke}</button>
+    <button class="primary" onclick={revoke} disabled={busy || !settled.yet} data-testid="revoke">{t.revoke}</button>
   {/if}
 </section>

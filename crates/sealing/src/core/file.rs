@@ -188,15 +188,16 @@ fn is_combining_mark(c: char) -> bool {
 /// end the stem are dropped. Microsoft lists `COM0`–`COM9` and `COM¹²³`, and
 /// the same for `LPT`.
 fn is_device_name(name: &str) -> bool {
-    let stem = name.split('.').next().unwrap_or(name).trim_end_matches([' ', '.']).to_ascii_uppercase();
-    match stem.as_str() {
-        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$" => true,
-        _ => {
-            let port = stem.strip_prefix("COM").or_else(|| stem.strip_prefix("LPT")).unwrap_or_default();
-            let mut digits = port.chars();
-            matches!((digits.next(), digits.next()), (Some('0'..='9' | '\u{00B9}' | '\u{00B2}' | '\u{00B3}'), None))
-        }
+    // Compared in place: an upper-case copy would stay in memory after the name is wiped.
+    let stem = name.split('.').next().unwrap_or(name).trim_end_matches([' ', '.']);
+    let is = |device: &str| stem.eq_ignore_ascii_case(device);
+    if ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"].into_iter().any(is) {
+        return true;
     }
+    let (Some(kind), Some(port)) = (stem.get(..3), stem.get(3..)) else { return false };
+    let mut digits = port.chars();
+    (kind.eq_ignore_ascii_case("COM") || kind.eq_ignore_ascii_case("LPT"))
+        && matches!((digits.next(), digits.next()), (Some('0'..='9' | '\u{00B9}' | '\u{00B2}' | '\u{00B3}'), None))
 }
 
 impl fmt::Debug for FileName {

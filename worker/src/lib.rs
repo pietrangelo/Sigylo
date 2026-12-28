@@ -36,27 +36,29 @@ mod runtime {
         ACCOUNTS_BINDING, ACCOUNTS_NAME, DurableKv, DurableLink, Placement, R2Payloads, VAULT_BINDING, WorkerClock,
         after_reply,
     };
-    use worker::{
-        Context, DurableObject, Env, Method, Request, Response, Result, ScheduleContext, ScheduledEvent, State,
-        durable_object, event,
-    };
+    use worker::wasm_bindgen::{JsValue, prelude::wasm_bindgen};
+    use worker::{Context, DurableObject, Env, Method, Request, Response, Result, State, durable_object, event};
     use zeroize::Zeroizing;
 
-    use crate::api::{self, AccountCommand, ApiError, Command};
+    use crate::api::{self, AccountCommand, ApiError, Command, Route};
 
     /// The R2 bucket that holds the sealed chunks of files.
     fn chunk_store(env: &Env) -> Result<R2ChunkStore> {
         Ok(R2ChunkStore::new(env.bucket("CHUNKS")?))
     }
 
-    fn respond(status: u16, body: String) -> Result<Response> {
-        let mut response = Response::ok(body)?.with_status(status);
+    /// The one way a reply of the API leaves.
+    fn guarded(mut response: Response, content_type: &str) -> Result<Response> {
         let headers = response.headers_mut();
-        headers.set("Content-Type", "application/json")?;
-        headers.set("Cache-Control", "no-store")?;
-        headers.set("X-Content-Type-Options", "nosniff")?;
-        headers.set("Referrer-Policy", "no-referrer")?;
+        headers.set("Content-Type", content_type)?;
+        for (name, value) in api::HEADERS {
+            headers.set(name, value)?;
+        }
         Ok(response)
+    }
+
+    fn respond(status: u16, body: String) -> Result<Response> {
+        guarded(Response::ok(body)?.with_status(status), "application/json")
     }
 
     fn fail(error: ApiError) -> Result<Response> {
@@ -72,34 +74,26 @@ mod runtime {
     fn reply(reply: Reply) -> Result<Response> {
         match reply {
             Reply::Json(status, body) => respond(status, body),
-            Reply::Chunk(bytes) => {
-                let mut response = Response::from_bytes(bytes)?;
-                let headers = response.headers_mut();
-                headers.set("Content-Type", "application/octet-stream")?;
-                headers.set("Cache-Control", "no-store")?;
-                headers.set("X-Content-Type-Options", "nosniff")?;
-                headers.set("Referrer-Policy", "no-referrer")?;
-                Ok(response)
-            }
+            Reply::Chunk(bytes) => guarded(Response::from_bytes(bytes)?, "application/octet-stream"),
         }
     }
 
-    async fn rate_limited(env: &Env, req: &Request) -> bool {
+    async fn rate_limited(env: &Env, req: &Request, route: &Route) -> bool {
         // The client address is used in memory for throttling and never stored.
         // Writes and reads have their own allowance, so fetching a request does
         // not eat into the allowance for answering it.
         let write = req.method() == Method::Post;
         let binding = if write { "WRITE_LIMITER" } else { "READ_LIMITER" };
-        let Ok(limiter) = env.rate_limiter(binding) else { return api::throttled(write, None) };
+        let Ok(limiter) = env.rate_limiter(binding) else { return api::throttled(route, None) };
         let address = req.headers().get("CF-Connecting-IP").ok().flatten().unwrap_or_default();
-        if api::throttled(write, limiter.limit(api::limiter_key(&address)).await.ok().map(|o| o.success)) {
+        if api::throttled(route, limiter.limit(api::limiter_key(&address)).await.ok().map(|o| o.success)) {
             return true;
         }
         // Calls from IPv6 also spend their /48's allowance, writes and reads
         // apart, with the same failure policy as the first.
         let Some(network) = api::network_key(&address) else { return false };
-        let Ok(limiter) = env.rate_limiter(api::network_binding(write)) else { return api::throttled(write, None) };
-        api::throttled(write, limiter.limit(network).await.ok().map(|o| o.success))
+        let Ok(limiter) = env.rate_limiter(api::network_binding(write)) else { return api::throttled(route, None) };
+        api::throttled(route, limiter.limit(network).await.ok().map(|o| o.success))
     }
 
     /// Login and registration attempts per account and budget in Cloudflare's
@@ -384,7 +378,14 @@ mod runtime {
 
     #[event(fetch)]
     async fn fetch(mut req: Request, env: Env, ctx: Context) -> Result<Response> {
-        let method = req.method().to_string();
+        if !api::is_call(&req.path()) {
+            let mut page = guarded(Response::ok(api::NOT_FOUND_PAGE)?.with_status(404), "text/html; charset=utf-8")?;
+            page.headers_mut().set("Content-Security-Policy", api::NOT_FOUND_POLICY)?;
+            return Ok(page);
+        }
+        // As the client wrote it: the wrapper's `method()` says GET for any
+        // method it does not know.
+        let method = req.inner().method();
         let route = match api::route(&method, &req.path()) {
             Ok(route) => route,
             Err(error) => return fail(error),
@@ -396,7 +397,7 @@ mod runtime {
             return fail(error);
         }
         // Every call costs a Durable Object request, reads included: all of them are throttled.
-        if rate_limited(&env, &req).await {
+        if rate_limited(&env, &req, &route).await {
             return respond(429, r#"{"error":"RateLimited"}"#.into());
         }
         // A body is read only where the route takes one, and only once its
@@ -405,7 +406,8 @@ mod runtime {
             if let Err(error) = api::check_declared_length(&route, req.headers().get("Content-Length")?.as_deref()) {
                 return fail(error);
             }
-            req.bytes().await?
+            let Ok(body) = req.bytes().await else { return fail(ApiError::IncompleteBody) };
+            body
         } else {
             Vec::new()
         };
@@ -426,27 +428,44 @@ mod runtime {
     /// Runs the vault's chores: expired records go first, so their objects
     /// join this round's garbage, then the garbage leaves R2, batch after
     /// batch, within a few rounds and seconds (the work waits on the vault
-    /// and R2, and stays inside the free plan's CPU allowance).
-    async fn chores<V: Vault>(custodian: &Custodian<V, R2ChunkStore, Sha256TokenDigest, RandomIds>) {
-        let _ = custodian.purge_expired().await;
+    /// and R2, and stays inside the free plan's CPU allowance). The second
+    /// runs whatever the first said.
+    async fn chores(custodian: &RelayCustodian) -> std::result::Result<(), CustodyError> {
+        let purged = custodian.purge_expired().await;
         let deadline = worker::Date::now().as_millis() + api::GARBAGE_MILLIS;
         let mut rounds = 1;
-        let _ = custodian
+        let collected = custodian
             .collect_garbage(|| {
                 rounds += 1;
                 rounds <= api::GARBAGE_ROUNDS && worker::Date::now().as_millis() < deadline
             })
             .await;
+        purged.and(collected).map(drop)
     }
 
-    #[event(scheduled)]
-    async fn scheduled(_event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
-        if let (Ok(vault), Ok(store)) = (remote_vault(&env), chunk_store(&env)) {
-            chores(&Custodian::new(vault, store, Sha256TokenDigest, RandomIds)).await;
-        }
-        // Expired sessions, and logins and counters left in the object's memory.
-        if let Ok(accounts) = remote_accounts(&env) {
-            let _ = accounts.purge_expired().await;
-        }
+    async fn custody_chores(env: &Env) -> std::result::Result<(), CustodyError> {
+        chores(&custodian(env)?).await
+    }
+
+    /// Expired sessions, and logins and counters left in the object's memory.
+    async fn account_chores(env: &Env) -> std::result::Result<(), AccessError> {
+        remote_accounts(env)?.purge_expired().await.map(drop)
+    }
+
+    /// The cron. Every chore runs; if any failed the run fails, which is how
+    /// Cloudflare shows the owner that deletions are not happening. It says
+    /// nothing else: no name, no id, no count.
+    ///
+    /// Exported by hand because `#[event(scheduled)]` reports success
+    /// whatever happens.
+    #[wasm_bindgen(
+        wasm_bindgen = ::worker::wasm_bindgen,
+        wasm_bindgen_futures = ::worker::wasm_bindgen_futures,
+        js_sys = ::worker::js_sys
+    )]
+    pub async fn scheduled(_event: JsValue, env: Env, _ctx: JsValue) -> std::result::Result<(), JsValue> {
+        let custody = custody_chores(&env).await;
+        let accounts = account_chores(&env).await;
+        if custody.is_ok() && accounts.is_ok() { Ok(()) } else { Err(JsValue::from_str("clean-up failed")) }
     }
 }

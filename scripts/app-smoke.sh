@@ -18,6 +18,8 @@ downloads="$(mktemp -d)"
 mkdir -p "$downloads/config"
 echo "XDG_DOWNLOAD_DIR=\"$downloads\"" > "$downloads/config/user-dirs.dirs"
 export XDG_CONFIG_HOME="$downloads/config"
+# Its storage too, so the test starts without any and leaves none behind.
+export XDG_DATA_HOME="$downloads/data"
 display=":${SIGYLO_DISPLAY:-99}"
 Xvfb "$display" -screen 0 1280x1024x24 >/dev/null 2>&1 &
 xvfb_pid=$!
@@ -26,4 +28,4 @@ driver_pid=$!
 trap 'kill "$driver_pid" "$xvfb_pid" 2>/dev/null || true; rm -rf "$downloads"' EXIT
 for _ in $(seq 1 50); do curl -sf -o /dev/null http://127.0.0.1:4444/status && break; sleep 0.2; done
 
-DISPLAY="$display" node "$root/app/smoke/smoke.mjs" "$root/app/target/debug/sigylo-app" "$downloads"
+DISPLAY="$display" node "$root/app/smoke/smoke.mjs" "$root/app/target/debug/sigylo-app" "$downloads" "$downloads/data"

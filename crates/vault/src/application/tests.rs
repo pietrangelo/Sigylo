@@ -890,6 +890,74 @@ mod adversary {
     }
 
     #[test]
+    fn one_unreadable_record_never_stops_the_others_from_expiring() {
+        let w = World::default();
+        let relay = w.relay();
+        let bad = block_on(relay.deposit(sealed(1), KEEP, Lifetime::MIN, None)).unwrap().id;
+        let bad_request = block_on(relay.post_request(key(), Lifetime::MIN)).unwrap().id;
+        w.advance(1);
+        for tag in 2..6 {
+            block_on(relay.deposit(sealed(tag), KEEP, Lifetime::MIN, None)).unwrap();
+        }
+        // As a later version of the relay would write it, read after a rollback.
+        for key in [keys::deposit(&bad), keys::request(&bad_request)] {
+            let mut newer = w.kv.get_record(&key).unwrap();
+            newer[0] = 0x7F;
+            w.kv.tamper(&key, newer);
+        }
+        w.kv.tamper("x000", vec![]);
+        w.advance(Lifetime::MIN.seconds());
+        // The run does all its work, then fails: the damage must be seen.
+        assert_eq!(block_on(relay.purge_expired()), Err(CustodyError::VaultUnavailable));
+        let left: Vec<String> = w.kv.keys().into_iter().filter(|k| k.starts_with(['d', 'r', 'x'])).collect();
+        assert_eq!(left, [keys::deposit(&bad), keys::request(&bad_request)], "only the unreadable ones stay");
+        assert_eq!(w.kv.keys().iter().filter(|k| k.starts_with('z')).count(), 3, "out of the way, not forgotten");
+        // Told once; what was set aside stays counted, with its bytes.
+        assert_eq!(block_on(relay.purge_expired()), Ok(0));
+        w.advance(GARBAGE_GRACE_SECONDS);
+        assert_eq!(block_on(relay.collect_garbage(|| true)), Ok(4));
+        assert_eq!(w.bucket.len(), 1);
+        assert_eq!((w.usage().records, w.usage().requests), (2, 1));
+        assert!(w.usage().object_bytes > 0);
+    }
+
+    #[test]
+    fn one_unreadable_garbage_entry_never_stops_the_others_from_going() {
+        let w = World::default();
+        let relay = w.relay();
+        for tag in 1..5 {
+            block_on(relay.deposit(sealed(tag), KEEP, Lifetime::MIN, None)).unwrap();
+        }
+        w.advance(Lifetime::MIN.seconds());
+        assert_eq!(block_on(relay.purge_expired()), Ok(4));
+        let entry = w.kv.keys().into_iter().find(|k| k.starts_with('o')).unwrap();
+        w.kv.tamper(&entry, vec![0x7F]);
+        w.kv.tamper("g000", vec![]);
+        w.advance(GARBAGE_GRACE_SECONDS);
+        // Each kind of damage fails one run, and the next goes on.
+        for _ in 0..2 {
+            assert_eq!(block_on(relay.collect_garbage(|| true)), Err(CustodyError::VaultUnavailable));
+        }
+        assert_eq!(w.bucket.len(), 0, "even the unreadable entry's object went");
+        assert!(w.kv.keys().iter().all(|k| !k.starts_with('g')), "{:?}", w.kv.keys());
+        assert_eq!(w.kv.keys().iter().filter(|k| k.starts_with('z')).count(), 2);
+        assert_eq!(block_on(relay.collect_garbage(|| true)), Ok(0));
+        assert_eq!(w.usage().records, 1);
+    }
+
+    #[test]
+    fn a_store_that_fails_sets_nothing_aside() {
+        let w = World::default();
+        let relay = w.relay();
+        block_on(relay.deposit(sealed(1), KEEP, Lifetime::MIN, None)).unwrap();
+        w.advance(Lifetime::MIN.seconds());
+        w.kv.down.set(true);
+        assert_eq!(block_on(relay.purge_expired()), Err(CustodyError::VaultUnavailable));
+        w.kv.down.set(false);
+        assert_eq!(block_on(relay.purge_expired()), Ok(1));
+    }
+
+    #[test]
     fn the_object_store_never_learns_which_deposit_an_object_belongs_to() {
         let w = World::default();
         let relay = w.relay();
@@ -908,8 +976,8 @@ mod adversary {
             block_on(relay.post_request(key(), Lifetime::MIN)).unwrap();
         }
         w.advance(Lifetime::MIN.seconds());
-        let (first, more) = w.vault().ledger().purge_batch(w.clock.now()).unwrap();
-        assert_eq!((first, more), (PURGE_BATCH as u64, true));
+        let swept = w.vault().ledger().purge_batch(w.clock.now()).unwrap();
+        assert_eq!((swept.gone, swept.more), (PURGE_BATCH as u64, true));
         assert_eq!(block_on(relay.purge_expired()).unwrap(), 7);
         w.assert_empty();
     }

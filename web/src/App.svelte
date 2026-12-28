@@ -7,19 +7,41 @@
   import Revoke from './components/Revoke.svelte';
   import Legal from './components/Legal.svelte';
   import Account from './components/Account.svelte';
+  import { onlyHere, settle } from './lib/page.svelte';
   import { signedIn } from './lib/session.svelte';
   import Me from './components/Me.svelte';
   import PasteLink from './components/PasteLink.svelte';
-  import { isApp, openLegal } from './lib/platform';
+  import { appVersion, isApp, openPage } from './lib/platform';
 
   let route: Route = $state(parseFragment(location.hash));
 
   $effect(() => {
     const onHash = () => (route = parseFragment(location.hash));
+    settle();
     addEventListener('hashchange', onHash);
     return () => removeEventListener('hashchange', onHash);
   });
+
+  // A link to another view was pressed while something exists only in this one.
+  let leaving = $state(false);
+  $effect(() => {
+    if (!onlyHere.held) leaving = false;
+  });
+
+  /** Holds the first press and says what would be lost; the second one goes. */
+  function hold(event: MouseEvent) {
+    const link = event.target instanceof Element ? event.target.closest('a[href^="#"]') : null;
+    if (link === null || link.hasAttribute('target') || !onlyHere.held || leaving) return;
+    event.preventDefault();
+    leaving = true;
+  }
+
+  function beforeUnload(event: BeforeUnloadEvent) {
+    if (onlyHere.held) event.preventDefault();
+  }
 </script>
+
+<svelte:window onclickcapture={hold} onbeforeunload={beforeUnload} onfocus={settle} />
 
 <main>
   <header>
@@ -34,6 +56,8 @@
     <a class="account" href="#/account" data-testid="account-link">{signedIn.session ? t.accountMine : t.accountLink}</a>
     <p class="muted">{t.tagline}</p>
   </header>
+
+  {#if leaving}<p class="notice" role="alert" data-testid="leaving">{t.leavingLoses}</p>{/if}
 
   {#key route}
     {#if route.kind === 'compose'}
@@ -69,8 +93,9 @@
     <!-- A new tab, so a secret link open in this one keeps its fragment; in the app, the system browser. -->
     <nav>
       {#if isApp}
-        <button class="link" onclick={() => openLegal('terms')}>{t.termsLink}</button>
-        <button class="link" onclick={() => openLegal('privacy')}>{t.privacyLink}</button>
+        <button class="link" onclick={() => openPage('terms')}>{t.termsLink}</button>
+        <button class="link" onclick={() => openPage('privacy')}>{t.privacyLink}</button>
+        <button class="link" onclick={() => openPage('releases')} data-testid="app-version">{t.appVersion} {appVersion} · {t.newVersions}</button>
         <!-- The sender identity lives in the app's own storage, so its code is shown here,
              in place: never from a page whose secret leaving would lose. -->
         {#if !leavingLoses(route)}<a href="#/me" data-testid="me-link">{t.myCodeLink}</a>{/if}

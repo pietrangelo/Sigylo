@@ -6,10 +6,27 @@ The same interface as sigylo.net and the same Rust/Wasm engine, but installed on
 
 ## What the page can do
 
-- **No network:** the page's CSP allows only the app bundle (`'self'`) and Tauri's IPC. `fetch` to any address fails.
-- **Only two commands** (`capabilities/main.json`, declared in `build.rs`): `relay`, which accepts only relay API calls (secrets, files, requests and accounts; the session token only where needed, as `Authorization: Bearer`) and sends them only to `https://sigylo.net/api` (no redirects, no cookies, body at most 100 KiB, response at most 128 KiB; file chunks, in base64url, up to 1 MiB + 16 bytes), and `open_legal`, which opens only the terms or the privacy notice in the system browser. No Tauri or plugin permission is granted to the page, and `window.__TAURI__` does not exist.
+- **No network:** the page's CSP allows only the app bundle (`'self'`) and Tauri's IPC. `fetch` to any address fails. The CSP does not cover a connection opened ahead of a request (`rel=preconnect`): on Linux the webview also gets a proxy that is not there, so not even that leaves. On Windows and macOS it is not closed: only a script already running in the page could use it.
+- **Only two commands** (`capabilities/main.json`, declared in `build.rs`): `relay`, which accepts only relay API calls (secrets, files, requests and accounts; the session token only where needed, as `Authorization: Bearer`) and sends them only to `https://sigylo.net/api` (no redirects, no cookies, body at most 100 KiB, response at most 128 KiB; file chunks, in base64url, up to 1 MiB + 16 bytes). Each call carries a random id: when Tauri repeats a call whose reply the page lost, the app gives back the first reply instead of asking the relay to burn the secret twice. The other command is `open_page`, which opens only the terms, the privacy notice or the releases of the app in the system browser. No Tauri or plugin permission is granted to the page, and `window.__TAURI__` does not exist.
 - **No navigation:** the webview never leaves the bundle (`src/navigation.rs`).
-- **No automatic updates:** the code changes only by installing a new version.
+- **Saved files** go to the downloads folder, never over a file already there and never through a link; the page says whether the file was saved.
+- **No updates of its own:** the code changes only by installing a new version. The app shows its version and opens the [releases](https://github.com/pietrangelo/Sigylo/releases), where fixes are announced. The Microsoft Store updates its copy by itself.
+
+## What stays on the device
+
+The app keeps the key that signs your answers (your sender code comes from it), the device passes of your account and the last version seen of its list. They are in the webview's storage, in clear, like the browser's: whoever can read your files can read them.
+
+| System | Folder |
+| --- | --- |
+| Linux | `~/.local/share/net.sigylo.app` (only its owner can open it) |
+| macOS | `~/Library/WebKit/net.sigylo.app` |
+| Windows | `%LOCALAPPDATA%\net.sigylo.app` (for the Store version, inside its package, removed with it) |
+
+Except for the Store version, uninstalling leaves the folder: delete it too before giving the computer away. "My sender code" can replace the code with a new one.
+
+## How the app reaches the relay
+
+The Rust shell makes the calls, not the webview: TLS by rustls, with the certificate authorities built into the app. It does not use the system's: a company proxy that opens TLS traffic will not work, and a change of authorities needs a new version. A proxy is taken only from the environment (`HTTPS_PROXY`), not from the system settings. The key exchange of this TLS is not post-quantum; the secrets inside are sealed post-quantum all the same.
 
 ## Commands
 

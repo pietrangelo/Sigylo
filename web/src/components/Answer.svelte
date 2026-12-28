@@ -3,7 +3,8 @@
   import { MAX_FILE_LEN, resumeUpload, startUpload, type Upload } from '../lib/files';
   import { t } from '../lib/i18n';
   import { SEED_LEN, browserStore, loadOrCreateSeed } from '../lib/identity';
-  import { answerMessage, mayHaveArrived, relayMessage, sealMessage } from '../lib/messages';
+  import { answerMessage, formatExpiry, mayHaveArrived, relayMessage, sealMessage } from '../lib/messages';
+  import { onlyHere, settled } from '../lib/page.svelte';
   import { Relay, type Retention } from '../lib/relay';
   import { relayFetch } from '../lib/platform';
   import SealOptions from './SealOptions.svelte';
@@ -30,6 +31,8 @@
   let busy = $state(false);
   let error = $state('');
   let done = $state(false);
+  // When the answer expires: not when the request does, which is the date its owner knows.
+  let expires = $state(0);
   // Every answer is signed with this browser's sender identity.
   const senderSeed = loadOrCreateSeed(browserStore(), () => randomBytes(SEED_LEN));
   let senderCode = $state('');
@@ -41,6 +44,12 @@
       senderCode = engine.senderCode(senderSeed.slice());
       expected = expectedSender === null || engine.isExpectedSender(fingerprint, expectedSender, senderSeed.slice());
     });
+  });
+
+  // Chunks that did not go up are lost with the page, and the request with them.
+  $effect(() => {
+    onlyHere.held = pending !== null;
+    return () => (onlyHere.held = false);
   });
 
   async function send(event: SubmitEvent) {
@@ -89,6 +98,7 @@
         brokeOff ||= mayHaveArrived(result.error);
         return;
       }
+      expires = result.value.expiresAt;
       // To the inbox the relay just named: the public request id takes no chunks.
       if (chunks !== undefined && !(await push(startUpload(result.value.id, chunks, lifetime)))) return;
       finish();
@@ -145,6 +155,7 @@
   {/if}
   {#if done}
     <p class="success" data-testid="answered">{t.answered}</p>
+    <p data-testid="answer-expires">{t.answeredUntil} {formatExpiry(expires)}.</p>
   {:else if pending}
     <p class="error" role="alert" data-testid="answer-error">{error}</p>
     <p class="muted small">{t.uploadStalled}</p>
@@ -155,10 +166,13 @@
     <p class="muted">{t.answerIntro}</p>
     <p class="notice" data-testid="who-asks">{t.answerWho}</p>
     <form class="stack" onsubmit={send}>
-      <SecretField id="answer-secret" bind:kind bind:text={secret} bind:file />
-      <SealOptions bind:retention bind:lifetime bind:passphrase />
+      <fieldset class="lock stack" disabled={busy}>
+        <SecretField id="answer-secret" bind:kind bind:text={secret} bind:file />
+        <SealOptions bind:retention bind:lifetime bind:passphrase />
+        {#if retention === 'until_expiry'}<p class="muted small" data-testid="answer-stays">{t.answerStays}</p>{/if}
+      </fieldset>
       {#if error}<p class="error" role="alert" data-testid="answer-error">{error}</p>{/if}
-      <button class="primary" type="submit" disabled={busy} data-testid="answer">{uploading ? t.uploading : busy ? t.sealing : t.answer}</button>
+      <button class="primary" type="submit" disabled={busy || !settled.yet} data-testid="answer">{uploading ? t.uploading : busy ? t.sealing : t.answer}</button>
     </form>
   {/if}
 </section>

@@ -13,6 +13,7 @@
 //! | `g` due object              | empty: garbage, by due    |
 //! | `o` object                  | [`GarbageEntry`]          |
 //! | `u`                         | [`Usage`]                 |
+//! | `z` an `x`, `g` or `e` key  | empty: an index entry whose record does not read |
 //!
 //! [`DepositRecord`]: super::DepositRecord
 //! [`RequestRecord`]: super::RequestRecord
@@ -154,6 +155,15 @@ pub fn object(object: &ObjectName) -> String {
 }
 
 pub const USAGE: &str = "u";
+
+/// Where an index entry whose record does not read goes, out of the way of
+/// the clean-up (the accounts' index entries too). Nothing reads these: they
+/// say, to whoever repairs the store, which records were left behind.
+pub fn set_aside(index_key: &str) -> String {
+    let mut key = keyed('z', index_key.len());
+    key.push_str(index_key);
+    key
+}
 
 #[cfg(test)]
 mod tests {

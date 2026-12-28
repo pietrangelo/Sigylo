@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { t } from '../src/lib/i18n';
-import { anotherTryMayOpen, answerMessage, mayHaveArrived } from '../src/lib/messages';
+import { anotherTryMayOpen, answerMessage, mayHaveArrived, openMessage } from '../src/lib/messages';
 import type { RelayError } from '../src/lib/relay';
 
 describe('messages', () => {
@@ -14,6 +14,18 @@ describe('messages', () => {
   it('a wrong passphrase or a dropped download can be tried again on this page', () => {
     expect(anotherTryMayOpen('NotAuthentic', true)).toBe(true);
     for (const error of ['Network', 'VaultUnavailable', 'RateLimited', 'Unknown'] as const) expect(anotherTryMayOpen(error, false), error).toBe(true);
+  });
+
+  it('an opening that broke off says that it may have burned the secret', () => {
+    for (const error of ['Network', 'Unexpected', 'VaultUnavailable'] as RelayError[]) expect(openMessage(error, false, false), error).toBe(t.openBrokeOff);
+    expect(openMessage('NotFound', false, true)).toBe(t.openMaybeLost);
+    expect(openMessage('NotFound', true, true)).toBe(t.openMaybeLost);
+    expect(openMessage('RateLimited', false, true)).toBe(t.errRateLimited);
+  });
+
+  it('nothing to open tells the reader to warn the sender, and an inbox that nobody may have answered', () => {
+    expect(openMessage('NotFound', false, false)).toBe(`${t.gone} ${t.goneUnread}`);
+    expect(openMessage('NotFound', true, false)).toBe(t.inboxEmpty);
   });
 
   describe('adversary', () => {

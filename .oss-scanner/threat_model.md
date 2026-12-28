@@ -5,7 +5,7 @@
 Sigylo shares secrets (credentials, keys, files up to 10 MiB) end to end encrypted. The sender seals the
 secret in the browser (Rust compiled to Wasm), a Cloudflare Worker relay stores only opaque envelopes, and
 the recipient opens it once (burn after reading) or until it expires. The live service is https://sigylo.net.
-CLAUDE.md is the full specification; SECURITY.md is the disclosure policy.
+docs/known-limits.md lists what is known and accepted; SECURITY.md is the disclosure policy.
 
 Treat all of the following as attacker-controlled:
 

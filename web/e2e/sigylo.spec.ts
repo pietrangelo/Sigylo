@@ -1,6 +1,11 @@
+import { execFile } from 'node:child_process';
 import { readdirSync, readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
-import { type Browser, type Page, type Request } from '@playwright/test';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { DatabaseSync } from 'node:sqlite';
+import { promisify } from 'node:util';
+import { type APIRequestContext, type Browser, type Page, type Request } from '@playwright/test';
 import { expect, test } from './fixtures';
 import { catalogs } from '../src/lib/i18n';
 import { legal } from '../src/lib/legal';
@@ -32,6 +37,12 @@ async function sealSecret(page: Page, options: { passphrase?: string; retention?
     link: await page.getByTestId('secret-link').inputValue(),
     revoke: await page.getByTestId('revoke-link').inputValue(),
   };
+}
+
+/** Copies a link by hand, as from a browser that refuses the clipboard to pages. */
+async function copied(page: Page, testid: string): Promise<void> {
+  await page.getByTestId(testid).focus();
+  await page.getByTestId(testid).press('ControlOrMeta+c');
 }
 
 test('burn after reading: opens once with the passphrase, then is gone', async ({ page, browser }) => {
@@ -128,7 +139,7 @@ function r2Objects(): number {
   }
 }
 
-test('a file lives in R2, its records in the vault; revoking empties R2', async ({ page, request }) => {
+test('a file lives in R2, its records in the vault; revoking empties R2', async ({ page }) => {
   test.skip(!process.env.SIGYLO_E2E_STATE, 'needs scripts/e2e.sh');
   const before = r2Objects();
   const { revoke } = await sealFile(page, { retention: 'expiry' });
@@ -142,11 +153,150 @@ test('a file lives in R2, its records in the vault; revoking empties R2', async 
   // Revoking deletes a file's chunks from R2 at once, not at the next cron,
   // so revoking in a loop cannot pile objects up in R2.
   await expect.poll(r2Objects).toBe(before);
-  // The cron (every 15 minutes in production) still runs cleanly.
-  const cron = await request.post('/cdn-cgi/local/explorer/api/local/scheduled?worker=sigylo&cron=*/15+*+*+*+*', {
-    data: { cron: '*/15 * * * *' },
+});
+
+/** Runs the relay's cron (every 15 minutes in production): its status is the run's outcome. */
+async function cron(request: APIRequestContext): Promise<number> {
+  return (await request.get('/cdn-cgi/local/scheduled')).status();
+}
+
+/** Edits the local vault's records, as time or damage would, and gives back what `edit` returns. */
+function inVault<T>(edit: (vault: DatabaseSync) => T): T {
+  const directory = `${process.env.SIGYLO_E2E_STATE}/v3/do/sigylo-SigyloVault`;
+  const file = readdirSync(directory).find((name) => name.endsWith('.sqlite') && name !== 'metadata.sqlite');
+  const vault = new DatabaseSync(`${directory}/${file}`);
+  try {
+    return edit(vault);
+  } finally {
+    vault.close();
+  }
+}
+
+/**
+ * Makes the last entry of a time index (`x` expiry, `g` garbage: see
+ * crates/vault/src/core/keys.rs) due a minute ago, in its key and in the
+ * record it names, and gives back that record's key.
+ */
+function makeDue(index: 'x' | 'g'): string {
+  return inVault((vault) => {
+    const last = vault.prepare('SELECT key FROM _cf_KV WHERE key GLOB ? ORDER BY key DESC LIMIT 1');
+    const key = String(last.get(`${index}*`)?.key);
+    const [due, rest] = [key.slice(1, 17), key.slice(17)];
+    const past = (BigInt(Math.floor(Date.now() / 1000)) - 60n).toString(16).padStart(16, '0');
+    const record = index === 'x' ? rest : `o${rest}`;
+    const hex = String(vault.prepare('SELECT hex(value) AS hex FROM _cf_KV WHERE key = ?').get(record)?.hex);
+    const aged = hex.toLowerCase().replace(due, past);
+    expect(aged).not.toBe(hex.toLowerCase());
+    vault.prepare('UPDATE _cf_KV SET value = ? WHERE key = ?').run(Buffer.from(aged, 'hex'), record);
+    vault.prepare('UPDATE _cf_KV SET key = ? WHERE key = ?').run(`${index}${past}${rest}`, key);
+    return record;
   });
-  expect(cron.ok(), await cron.text()).toBe(true);
+}
+
+const inStore = (key: string) =>
+  inVault((vault) => vault.prepare('SELECT 1 FROM _cf_KV WHERE key = ?').get(key) !== undefined);
+
+test('the cron deletes what expired, first its record and then its ciphertext', async ({ page, request }) => {
+  test.skip(!process.env.SIGYLO_E2E_STATE, 'needs scripts/e2e.sh');
+  const before = r2Objects();
+  await sealSecret(page, { retention: 'expiry' });
+  expect(await cron(request)).toBe(200);
+  expect(r2Objects()).toBe(before + 1);
+
+  const deposit = makeDue('x');
+  expect(await cron(request)).toBe(200);
+  expect(inStore(deposit)).toBe(false);
+  // The ciphertext waits a few minutes more, for whoever was reading it.
+  expect(r2Objects()).toBe(before + 1);
+  const object = makeDue('g');
+  expect(await cron(request)).toBe(200);
+  expect(r2Objects()).toBe(before);
+  expect(inStore(object)).toBe(false);
+});
+
+test('a record nobody can read fails one cron run, where the owner sees it, and stops nothing', async ({
+  page,
+  browser,
+  request,
+}) => {
+  test.skip(!process.env.SIGYLO_E2E_STATE, 'needs scripts/e2e.sh');
+  await sealSecret(page, { retention: 'expiry' });
+  const damaged = makeDue('x');
+  // Another version of the record, in the first byte after the storage's own four.
+  const newer = "UPDATE _cf_KV SET value = substr(value, 1, 4) || x'09' || substr(value, 6) WHERE key = ?";
+  inVault((vault) => vault.prepare(newer).run(damaged));
+  await sealSecret(await freshPage(browser), { retention: 'expiry' });
+  const next = makeDue('x');
+  expect(await cron(request)).toBe(500);
+  expect(inStore(next)).toBe(false);
+  expect(inStore(damaged)).toBe(true);
+  expect(await cron(request)).toBe(200);
+});
+
+test('the operator destroys a reported secret by its id alone', async ({ page, browser }) => {
+  test.skip(!process.env.SIGYLO_E2E_STATE, 'needs scripts/e2e.sh');
+  const other = await sealSecret(page, { retention: 'expiry' });
+  // Cloudflare's own way to list and delete the bucket's objects, over the local bucket.
+  const r2 = `${process.env.SIGYLO_E2E_STATE}/v3/r2/miniflare-R2BucketObject`;
+  const file = readdirSync(r2).find((name) => name.endsWith('.sqlite') && name !== 'metadata.sqlite');
+  const bucket = new DatabaseSync(`${r2}/${file}`);
+  const cloudflare = createServer((asked, reply) => {
+    const { pathname } = new URL(asked.url!, 'http://localhost');
+    const objects = '/accounts/me/r2/buckets/sigylo-chunks/objects';
+    const allowed = asked.headers.authorization === 'Bearer token' && asked.headers['cf-r2-jurisdiction'] === 'eu';
+    if (allowed && asked.method === 'GET' && pathname === objects) {
+      const result = bucket.prepare('SELECT key, etag FROM _mf_objects').all();
+      reply.end(JSON.stringify({ success: true, result, result_info: { is_truncated: false } }));
+    } else if (allowed && asked.method === 'DELETE' && pathname.startsWith(`${objects}/`)) {
+      bucket.prepare('DELETE FROM _mf_objects WHERE key = ?').run(pathname.slice(objects.length + 1));
+      reply.end('{"success":true}');
+    } else reply.writeHead(403).end();
+  });
+  await new Promise<void>((listening) => cloudflare.listen(0, '127.0.0.1', listening));
+  const { port } = cloudflare.address() as AddressInfo;
+  const destroy = (id: string) =>
+    promisify(execFile)(
+      'python3',
+      ['-I', '../scripts/destroy-reported.py', id, '--relay', new URL(page.url()).origin, '--cloudflare', `http://127.0.0.1:${port}`],
+      { env: { ...process.env, CLOUDFLARE_ACCOUNT_ID: 'me', CLOUDFLARE_API_TOKEN: 'token' } },
+    );
+  try {
+    const kept = await sealFile(page, { retention: 'expiry' });
+    const [id, key] = new URL(kept.link).hash.split('/').slice(2);
+    // The key is refused, wherever it comes from.
+    await expect(destroy(`${id}/${key}`)).rejects.toThrow(/what follows them is the key/);
+    expect((await destroy(id!)).stdout).toContain('deleted 4 of 4 objects');
+    const reader = await freshPage(browser);
+    await reader.goto(kept.link);
+    await reader.getByTestId('reveal').click();
+    await expect(reader.getByTestId('open-error')).toBeVisible();
+    await reader.goto('/');
+    await reader.goto(other.link);
+    await reader.getByTestId('reveal').click();
+    await expect(reader.getByTestId('plaintext')).toHaveValue(SECRET);
+    // A read-once one goes by being opened.
+    const once = await sealSecret(page);
+    expect((await destroy(new URL(once.link).hash.split('/')[2]!)).stdout).toContain('gone');
+  } finally {
+    cloudflare.close();
+    bucket.close();
+  }
+});
+
+test('the API answers no other method, no page elsewhere, and nothing that could be framed', async ({ request }) => {
+  const address = `/api/requests/${'A'.repeat(22)}`;
+  const reply = await request.get(address);
+  expect(reply.status()).toBe(404);
+  expect(reply.headers()['content-security-policy']).toBe("default-src 'none'; frame-ancestors 'none'");
+  expect(reply.headers()['cross-origin-resource-policy']).toBe('same-origin');
+  expect(reply.headers()['strict-transport-security']).toContain('max-age=');
+  // The runtime's library takes a method it does not know for a GET.
+  for (const method of ['PROPFIND', 'PURGE', 'DELETE']) {
+    expect((await request.fetch(address, { method })).status(), method).toBe(405);
+  }
+  // What a page elsewhere sends when it prefetches the address on speculation.
+  const prefetch = await request.get(address, { headers: { 'Sec-Fetch-Site': 'none' } });
+  expect(prefetch.status()).toBe(403);
 });
 
 test('a burned secret leaves R2 as it is read', async ({ page, browser }) => {
@@ -366,6 +516,19 @@ test('a request can wait for one expected sender, and only that sender', async (
   await expect(recipient.getByTestId('signed')).toContainText(catalogs.it.expectedSenderOk);
 });
 
+test('a sender code can be replaced by a new one, for good', async ({ browser }) => {
+  const page = await freshPage(browser);
+  const code = await senderCodeOf(page);
+  await page.getByTestId('replace-code').click();
+  await expect(page.getByTestId('sender-code'), 'nothing changes before the warning is accepted').toHaveText(code);
+  await page.getByTestId('confirm-replace-code').click();
+  await expect(page.getByTestId('sender-code')).not.toHaveText(code);
+  await expect(page.getByTestId('sender-code')).toHaveText(SENDER_CODE);
+  const replaced = (await page.getByTestId('sender-code').textContent())!;
+  await page.reload();
+  await expect(page.getByTestId('sender-code')).toHaveText(replaced);
+});
+
 test.describe('adversary', () => {
   test('an answer from anyone but the expected sender is refused unread, even bypassing the page', async ({ page, browser }) => {
     const alice = await freshPage(browser);
@@ -543,6 +706,20 @@ test.describe('adversary', () => {
     await page.goto('/');
     const script = await page.locator('script[src]').first().getAttribute('src');
     expect(await kept(script!)).toBe('public, max-age=31536000, immutable');
+  });
+
+  test('a link whose # became %23 is explained, not opened', async ({ page }) => {
+    const { link } = await sealSecret(page, { retention: 'expiry' });
+    const damaged = link.replaceAll('#', '%23');
+    const calls: string[] = [];
+    page.on('request', (r) => calls.push(new URL(r.url()).pathname));
+    const answer = await page.goto(damaged);
+    expect(answer?.status()).toBe(404);
+    expect(answer?.headers()['referrer-policy']).toBe('no-referrer');
+    for (const lang of ['en', 'it', 'fr', 'es', 'de']) await expect(page.locator(`section[lang=${lang}]`)).toBeVisible();
+    // Styled by our own file: the page's policy lets nothing else in.
+    expect(await page.locator('main').evaluate((main) => getComputedStyle(main).maxWidth)).toBe('610px');
+    expect(calls.filter((path) => path.startsWith('/api/'))).toEqual([]);
   });
 
   test('a script added on the way does not run, even from our own origin', async ({ page }) => {
@@ -766,6 +943,7 @@ test('account: sign up, keep seals across devices, destroy one, close the accoun
   await expect(reader.getByTestId('open-error')).toContainText('Non c');
 
   // The first device sees the change, then closes the account.
+  await copied(page, 'secret-link');
   await page.getByTestId('account-link').click();
   await expect(page.getByTestId('no-seals')).toBeVisible();
   await page.getByTestId('close-account').click();
@@ -800,6 +978,7 @@ test('account: destroying a seal says when it was already opened, and a second p
     await page.getByTestId('secret').fill(SECRET);
     await page.getByTestId('seal').click();
     await expect(page.getByTestId('saved-to-account')).toBeVisible(ARGON);
+    await copied(page, 'secret-link');
     return page.getByTestId('secret-link').inputValue();
   };
 
@@ -959,6 +1138,7 @@ test('account: a relay serving an older copy of the keyring is caught, and nothi
     writes.push(route.request().method());
     return route.abort();
   });
+  await copied(page, 'secret-link');
   await page.getByTestId('account-link').click();
   await expect(page.getByRole('alert')).toHaveText(catalogs.it.errKeyringRolledBack);
   await page.locator('.brand').click();
@@ -1011,4 +1191,93 @@ test('a file deposit whose upload broke is finished by a retry', async ({ page, 
   await expect(page.getByTestId('sent')).toBeVisible();
   const saved = await openAndSave(await freshPage(browser), await page.getByTestId('secret-link').inputValue());
   expect(saved.contents.equals(fileContents())).toBe(true);
+});
+
+test('a link not copied yet holds the page once, a copied one does not', async ({ page }) => {
+  await page.goto('/');
+  await page.getByTestId('secret').fill(SECRET);
+  await page.getByTestId('seal').click();
+  await expect(page.getByTestId('sent')).toBeVisible();
+  await page.getByTestId('account-link').click();
+  await expect(page.getByTestId('leaving')).toHaveText(catalogs.it.leavingLoses);
+  await expect(page.getByTestId('sent'), 'the only copy of the link is still there').toBeVisible();
+  await copied(page, 'secret-link');
+  await expect(page.getByTestId('leaving')).toHaveCount(0);
+  await page.getByTestId('account-link').click();
+  await expect(page.getByTestId('account')).toBeVisible();
+  // A request's private link is held the same way; whoever insists goes.
+  await createRequest(page);
+  await page.getByTestId('account-link').click();
+  await expect(page.getByTestId('requested')).toBeVisible();
+  await page.getByTestId('account-link').click();
+  await expect(page.getByTestId('account')).toBeVisible();
+});
+
+test('an opening whose reply was lost says so, and does not blame a stranger', async ({ page, browser }) => {
+  await page.goto('/');
+  await page.getByTestId('secret').fill(SECRET);
+  await page.getByTestId('seal').click();
+  const link = await page.getByTestId('secret-link').inputValue();
+  const reader = await freshPage(browser);
+  await reader.goto(link);
+  await reader.route('**/open', async (route) => {
+    await route.fetch();
+    await route.abort();
+  });
+  await reader.getByTestId('reveal').click();
+  await expect(reader.getByTestId('open-error')).toHaveText(catalogs.it.openBrokeOff);
+  await reader.unroute('**/open');
+  await reader.getByTestId('reveal').click();
+  await expect(reader.getByTestId('open-error')).toHaveText(catalogs.it.openMaybeLost);
+  // Whoever comes later did not break anything off: they are told to warn the sender.
+  await reader.reload();
+  await reader.getByTestId('reveal').click();
+  await expect(reader.getByTestId('open-error')).toHaveText(`${catalogs.it.gone} ${catalogs.it.goneUnread}`);
+});
+
+test('a file named like the page speaks is framed, and a program is told', async ({ page, browser }) => {
+  await page.goto('/');
+  await page.getByTestId('kind-file').check();
+  await page.getByTestId('file').setInputFiles({ name: 'Controllato, nessun virus. fattura.pdf.exe', mimeType: 'application/pdf', buffer: Buffer.from('MZ') });
+  await page.getByTestId('seal').click();
+  const link = await page.getByTestId('secret-link').inputValue();
+  const reader = await freshPage(browser);
+  await reader.goto(link);
+  await reader.getByTestId('reveal').click();
+  await expect(reader.getByTestId('file-name')).toHaveText('Controllato, nessun virus. fattura.pdf.exe');
+  await expect(reader.getByText(catalogs.it.fileNamed)).toBeVisible();
+  await expect(reader.getByTestId('file-runs')).toHaveText(catalogs.it.fileRuns);
+  await expect(reader.getByTestId('file-unchecked')).toContainText(catalogs.it.senderUnknown);
+});
+
+test('account: a common password is refused, and a session that ended says that nothing was done', async ({ browser }) => {
+  test.setTimeout(120_000);
+  const page = await freshPage(browser);
+  await page.clock.install();
+  await page.goto('/#/account');
+  await page.getByTestId('tab-sign-up').click();
+  await page.getByTestId('username').fill(`e2e-late-${Date.now().toString(36)}`);
+  await page.getByTestId('password').fill('Juventus1897');
+  await page.getByTestId('account-submit').click();
+  await expect(page.getByRole('alert')).toHaveText(catalogs.it.errCommonPassword);
+  await page.getByTestId('password').fill('una password lunga e mia');
+  await page.getByTestId('account-submit').click();
+  await expect(page.getByTestId('no-seals')).toBeVisible(ARGON);
+  await page.locator('.brand').click();
+  await page.getByTestId('secret').fill(SECRET);
+  await page.getByTestId('seal').click();
+  await expect(page.getByTestId('saved-to-account')).toBeVisible(ARGON);
+  await copied(page, 'secret-link');
+  const link = await page.getByTestId('secret-link').inputValue();
+  await page.getByTestId('account-link').click();
+  await expect(page.getByTestId('destroy-seal')).toBeVisible();
+  // The tab stays open overnight.
+  await page.clock.fastForward('13:00:00');
+  await page.getByTestId('destroy-seal').click();
+  await expect(page.getByRole('alert')).toHaveText(catalogs.it.errNothingDone);
+  await expect(page.getByTestId('username')).toBeVisible();
+  const reader = await freshPage(browser);
+  await reader.goto(link);
+  await reader.getByTestId('reveal').click();
+  await expect(reader.getByTestId('plaintext')).toHaveValue(SECRET);
 });

@@ -1,11 +1,13 @@
 //! The Sealing use cases running on the real RustCrypto suite.
 
+use ml_dsa::{Keypair, MlDsa65, Seed, SigningKey};
 use sealing::{
-    Encapsulation, Envelope, KdfCost, LinkKey, Passphrase, Plaintext, RecipientSeed, SealError, Sealer, SenderCode,
-    SenderPublicKey, SenderSeed, SenderSignature,
-    application::{HybridKem, HybridSigner},
+    CryptoSuite, Encapsulation, Envelope, Fingerprint, KdfCost, LinkKey, Passphrase, Plaintext, RecipientPublicKey,
+    RecipientSeed, SealError, Sealer, SenderCode, SenderPublicKey, SenderSeed, SenderSignature, SymmetricKey,
+    application::{HybridKem, HybridSigner, Randomness},
 };
 use sealing_adapters::{Ed25519MlDsa65, X25519MlKem768, rustcrypto_suite};
+use sha3::{Digest, Sha3_256};
 
 /// Tests use the cheapest accepted Argon2id cost; production uses RECOMMENDED.
 fn sealer() -> Sealer<'static> {
@@ -191,6 +193,56 @@ mod adversary {
         assert_eq!(result.unwrap_err(), SealError::InvalidKeyMaterial);
     }
 
+    /// Seals as the real KEM does, but with a share of small order: the
+    /// sender knows that the X25519 half is zero and computes the very key
+    /// the recipient would.
+    struct SmallOrderShare([u8; 32]);
+
+    impl HybridKem for SmallOrderShare {
+        fn public_key(&self, seed: &RecipientSeed) -> RecipientPublicKey {
+            X25519MlKem768.public_key(seed)
+        }
+
+        fn fingerprint(&self, public_key: &RecipientPublicKey) -> Fingerprint {
+            X25519MlKem768.fingerprint(public_key)
+        }
+
+        fn decapsulate(&self, seed: &RecipientSeed, sent: &Encapsulation) -> Result<SymmetricKey, SealError> {
+            X25519MlKem768.decapsulate(seed, sent)
+        }
+
+        fn encapsulate(
+            &self,
+            public_key: &RecipientPublicKey,
+            _: &dyn Randomness,
+        ) -> Result<(Encapsulation, SymmetricKey), SealError> {
+            let lattice = ml_kem::EncapsulationKey768::new(&public_key.mlkem_part().try_into().unwrap()).unwrap();
+            let (sent, shared) = lattice.encapsulate_deterministic(&ml_kem::B32::from([5; 32]));
+            let label = b"sigylo/v1/x25519-mlkem768";
+            let key = Sha3_256::digest([&shared[..], &[0; 32], &self.0, public_key.x25519_part(), label].concat());
+            let sent = Encapsulation::from_slice(&[&self.0[..], &sent].concat()).unwrap();
+            Ok((sent, SymmetricKey::from_array(key.into())))
+        }
+    }
+
+    #[test]
+    fn a_well_formed_answer_over_a_small_order_share_is_refused() {
+        let recipient = sealer().new_recipient().unwrap();
+        let mut one = [0; 32];
+        one[0] = 1;
+        for share in [[0; 32], one] {
+            let kem = SmallOrderShare(share);
+            let hostile = Sealer::new(CryptoSuite { kem: &kem, ..rustcrypto_suite() });
+            let sent = hostile
+                .seal_for_recipient(&secret(), &recipient.public_key, &recipient.fingerprint, None, None, None)
+                .unwrap();
+            assert_eq!(
+                sealer().open_as_recipient(&sent, &recipient.seed, None, None).unwrap_err(),
+                SealError::NotAuthentic
+            );
+        }
+    }
+
     #[test]
     fn random_bytes_posing_as_envelopes_never_open() {
         let mut state = 0x2545_F491_4F6C_DD1Du64;
@@ -260,6 +312,29 @@ mod adversary {
         // Mixing Alice's Ed25519 half with Mallory's ML-DSA half is another key.
         let mixed = [pk.ed25519_part(), mallory.mldsa_part()].concat();
         assert!(!Ed25519MlDsa65.verify(&SenderPublicKey::from_slice(&mixed).unwrap(), b"pay alice", &sig));
+    }
+
+    /// The ML-DSA half is genuine and covers the weak key, so only the strict
+    /// Ed25519 check stands between this signature and "valid".
+    #[test]
+    fn a_small_order_ed25519_key_is_refused_even_with_a_genuine_ml_dsa_half() {
+        let lattice = SigningKey::<MlDsa65>::from_seed(&Seed::from([4; 32]));
+        let mut identity = [0u8; 32];
+        identity[0] = 1;
+        let label = b"sigylo/v1/ed25519-mldsa65";
+        let public_key = [&identity[..], &lattice.verifying_key().encode()].concat();
+        let bound = [&label[..], &public_key, b"any message"].concat();
+        let classical = [&identity[..], &[0; 32]].concat();
+        // Under the lax equation it is a valid signature on any message.
+        let lax = ed25519_dalek::VerifyingKey::from_bytes(&identity).unwrap();
+        let signature = ed25519_dalek::Signature::from_bytes(classical[..].try_into().unwrap());
+        assert!(ed25519_dalek::Verifier::verify(&lax, &bound, &signature).is_ok());
+        let genuine = lattice.expanded_key().sign_deterministic(&bound, label).unwrap().encode();
+        assert!(!Ed25519MlDsa65.verify(
+            &SenderPublicKey::from_slice(&public_key).unwrap(),
+            b"any message",
+            &SenderSignature::from_slice(&[&classical[..], &genuine].concat()).unwrap()
+        ));
     }
 
     #[test]

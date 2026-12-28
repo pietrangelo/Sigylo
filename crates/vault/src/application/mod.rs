@@ -5,6 +5,7 @@
 mod accounts;
 mod ledger;
 mod ledger_vault;
+mod lookup;
 mod ports;
 mod remote;
 mod remote_accounts;
@@ -22,6 +23,7 @@ mod tests;
 pub use accounts::AccountLedger;
 pub use ledger::{Committed, Entry, Found, Ledger, NewRequest};
 pub use ledger_vault::LedgerVault;
+pub use lookup::Swept;
 pub use ports::{Accounts, Clock, KeyValue, Link, PayloadStore};
 pub use remote::{RemoteVault, serve};
 pub use remote_accounts::{Bucket, RemoteAccounts, VaultThrottle, serve_accounts};

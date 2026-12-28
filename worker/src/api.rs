@@ -81,6 +81,46 @@ impl Route {
                 | Self::Canary
         )
     }
+
+    /// Whether the route goes on when the rate limiter does not answer.
+    /// What hands out or destroys something already there does, so a broken
+    /// limiter never keeps a recipient from a secret nor a sender from
+    /// revoking it. What stores something waits: it fills the vault and
+    /// spends its daily allowance of rows.
+    fn runs_without_limiter(&self) -> bool {
+        matches!(
+            self,
+            Self::Open(_)
+                | Self::OpenChunk(..)
+                | Self::Revoke(_)
+                | Self::FetchRequest(_)
+                | Self::ReadKeyring
+                | Self::Canary
+        )
+    }
+}
+
+/// Headers of every reply of the API, whatever its body: nothing is cached,
+/// guessed at, framed or read by another site. The page's own are in
+/// `web/public/_headers`, and those named in both are the same.
+pub const HEADERS: [(&str, &str); 6] = [
+    ("Cache-Control", "no-store"),
+    ("X-Content-Type-Options", "nosniff"),
+    ("Referrer-Policy", "no-referrer"),
+    ("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'"),
+    ("Cross-Origin-Resource-Policy", "same-origin"),
+    ("Strict-Transport-Security", "max-age=63072000; includeSubDomains; preload"),
+];
+
+/// The page for an address that is neither a file nor a call, and the only
+/// policy it needs: our style and our mark, no script. Above all it explains
+/// a link whose `#` some program turned into `%23`.
+pub const NOT_FOUND_PAGE: &str = include_str!("not_found.html");
+pub const NOT_FOUND_POLICY: &str = "default-src 'none'; style-src 'self'; img-src 'self'; frame-ancestors 'none'";
+
+/// Whether a path belongs to the API, whose errors are JSON.
+pub fn is_call(path: &str) -> bool {
+    path.starts_with("/api/")
 }
 
 /// Why a request was refused before reaching the domain.
@@ -92,6 +132,8 @@ pub enum ApiError {
     CrossOrigin,
     /// A body came without a `Content-Length` to check before reading it.
     LengthRequired,
+    /// The connection closed before the whole body came.
+    IncompleteBody,
     BodyTooLarge,
     InvalidJson,
     InvalidEncoding,
@@ -122,7 +164,7 @@ impl ApiError {
             Self::Custody(CustodyError::AlreadyExists) => 409,
             Self::Custody(CustodyError::VaultUnavailable | CustodyError::RandomnessUnavailable) => 503,
             Self::Custody(CustodyError::StorageFull) => 507,
-            Self::InvalidJson | Self::InvalidEncoding | Self::Custody(_) => 400,
+            Self::IncompleteBody | Self::InvalidJson | Self::InvalidEncoding | Self::Custody(_) => 400,
             Self::Access(e) => match e {
                 AccessError::NotAuthentic | AccessError::Unauthorized => 401,
                 AccessError::AlreadyRegistered | AccessError::Conflict => 409,
@@ -169,13 +211,15 @@ pub fn check_declared_length(route: &Route, content_length: Option<&str>) -> Res
 /// its visitors' browsers as a botnet against the relay. Browsers attach
 /// `Origin` to cross-origin `fetch` calls and to POSTs, but not to no-cors
 /// GETs such as `<img src>` or a prefetch: for those, `Sec-Fetch-Site` still
-/// tells who asked, and anything but `same-origin` or `none` (an address the
-/// user typed) is refused. Clients that send neither header, such as the
-/// app's shell or curl, are not browsers acting for a page.
+/// tells who asked, and anything but `same-origin` is refused. That includes
+/// `none`, which a typed address sends but a page's speculative prefetch
+/// does too; nobody needs to type the address of an API call. Clients that
+/// send neither header, such as the app's shell or curl, are not browsers
+/// acting for a page.
 pub fn check_origin(origin: Option<&str>, fetch_site: Option<&str>, own_origin: &str) -> Result<(), ApiError> {
     match (origin, fetch_site) {
         (Some(origin), _) if origin != own_origin => Err(ApiError::CrossOrigin),
-        (_, Some(site)) if site != "same-origin" && site != "none" => Err(ApiError::CrossOrigin),
+        (_, Some(site)) if site != "same-origin" => Err(ApiError::CrossOrigin),
         _ => Ok(()),
     }
 }
@@ -227,11 +271,9 @@ pub const LOGIN_BINDING: &str = "LOGIN_LIMITER";
 pub const LOGIN_ATTEMPTS_PER_MINUTE: u16 = 10;
 
 /// Whether a call waits, given the limiter's verdict (`None` when it did not
-/// answer). Writes fail closed: they fill the vault and spend its daily
-/// allowance of rows. Reads fail open, so a broken limiter never keeps a
-/// recipient from a secret.
-pub fn throttled(write: bool, allowed: Option<bool>) -> bool {
-    allowed.map_or(write, |ok| !ok)
+/// answer: see [`Route::runs_without_limiter`]).
+pub fn throttled(route: &Route, allowed: Option<bool>) -> bool {
+    allowed.map_or(!route.runs_without_limiter(), |ok| !ok)
 }
 
 fn id_segment(segment: &str) -> Result<DropId, ApiError> {
@@ -1268,11 +1310,13 @@ mod tests {
                 check_origin(Some("https://evil.example"), Some("same-origin"), own),
                 Err(ApiError::CrossOrigin)
             );
-            // Our pages, a typed address, and clients that send neither header
+            // A page's speculative prefetch says "none", as a typed address does.
+            assert_eq!(check_origin(None, Some("none"), own), Err(ApiError::CrossOrigin));
+            // Our pages, and clients that send neither header
             // (the app's shell, curl) pass.
             assert_eq!(check_origin(Some(own), Some("same-origin"), own), Ok(()));
             assert_eq!(check_origin(None, Some("same-origin"), own), Ok(()));
-            assert_eq!(check_origin(None, Some("none"), own), Ok(()));
+            assert_eq!(check_origin(None, None, own), Ok(()));
         }
 
         #[test]
@@ -1345,14 +1389,61 @@ mod tests {
         }
 
         #[test]
-        fn a_broken_limiter_stops_writes_but_not_reads() {
-            // Writes fill the vault and spend its daily allowance: without a
-            // limiter they wait. Reads only hand out what is already there.
-            assert!(throttled(true, None));
-            assert!(!throttled(false, None));
-            for write in [true, false] {
-                assert!(throttled(write, Some(false)));
-                assert!(!throttled(write, Some(true)));
+        fn a_broken_limiter_stops_what_stores_and_nothing_else() {
+            let id = DropId::from_slice(&[7; DropId::LEN]).unwrap();
+            let index = ChunkIndex::new(0).unwrap();
+            let goes_on = [
+                Route::Open(id),
+                Route::OpenChunk(id, index),
+                Route::Revoke(id),
+                Route::FetchRequest(id),
+                Route::ReadKeyring,
+                Route::Canary,
+            ];
+            let waits = [
+                Route::Deposit,
+                Route::PutChunk(id, index),
+                Route::PostRequest,
+                Route::AnswerRequest(id),
+                Route::RegisterStart,
+                Route::RegisterFinish,
+                Route::LoginStart,
+                Route::LoginFinish,
+                Route::StoreKeyring,
+                Route::Logout,
+                Route::LogoutEverywhere,
+                Route::CloseAccount,
+            ];
+            assert!(goes_on.iter().all(|route| !throttled(route, None)));
+            assert!(waits.iter().all(|route| throttled(route, None)));
+            for route in goes_on.iter().chain(&waits) {
+                assert!(throttled(route, Some(false)), "{route:?}");
+                assert!(!throttled(route, Some(true)), "{route:?}");
+            }
+        }
+
+        #[test]
+        fn the_page_for_a_wrong_address_speaks_every_language_and_runs_nothing() {
+            for lang in ["en", "it", "fr", "es", "de"] {
+                assert_eq!(NOT_FOUND_PAGE.matches(&format!("<section lang=\"{lang}\">")).count(), 1, "{lang}");
+            }
+            for active in ["<script", "style=", "<style", "http://", "https://"] {
+                assert!(!NOT_FOUND_PAGE.contains(active), "{active}");
+            }
+            assert!(is_call("/api/anything"));
+            for path in ["/", "/%23/s/x/y", "/assets/index-notyet.js", "/apis", "//api/"] {
+                assert!(!is_call(path), "{path}");
+            }
+        }
+
+        #[test]
+        fn replies_carry_the_page_s_own_protections() {
+            let page = include_str!("../../web/public/_headers");
+            for (name, value) in HEADERS {
+                // A reply runs, loads and frames nothing at all.
+                if name != "Content-Security-Policy" {
+                    assert!(page.contains(&format!("\n  {name}: {value}\n")), "{name}");
+                }
             }
         }
 
