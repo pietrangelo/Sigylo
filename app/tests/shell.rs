@@ -252,4 +252,12 @@ mod adversary {
         assert!(conf.get("plugins").is_none_or(|p| p.get("updater").is_none()));
         assert!(conf["bundle"].get("createUpdaterArtifacts").is_none());
     }
+
+    /// To make an AppImage the bundler downloads programs it does not check
+    /// and packs what they give: whoever changed them would be in the app.
+    #[test]
+    fn no_installer_is_made_with_unchecked_downloads() {
+        let conf = json("tauri.conf.json");
+        assert_eq!(conf["bundle"]["targets"], serde_json::json!(["deb", "rpm", "app", "dmg", "msi", "nsis"]));
+    }
 }
