@@ -308,8 +308,13 @@ jobs:
           cmp served.html web/dist/index.html
           policy="$(sed -n 's/^  Content-Security-Policy: //p' web/public/_headers)"
           curl -fsS -D - -o /dev/null https://sigylo.net/ | tr -d '\r' | grep -iF "content-security-policy: $policy"
+          # The page can already be the new one while the next request still
+          # reaches the version before, which does not have these files.
           for file in web/dist/assets/*; do
-            curl -fsS --retry 5 --retry-all-errors "https://sigylo.net/assets/$(basename "$file")" -o served.asset
+            for attempt in $(seq 30); do
+              curl -fsS "https://sigylo.net/assets/$(basename "$file")" -o served.asset && cmp -s served.asset "$file" && break
+              sleep 10
+            done
             cmp served.asset "$file"
           done
           # A name that is not there yet must not be kept by browsers as if it
